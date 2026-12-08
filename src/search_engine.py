@@ -1,137 +1,75 @@
-
+import argparse
 from pathlib import Path
 
 import numpy as np
-import torch
-from transformers import CLIPModel, CLIPProcessor
+
+if __package__:
+    from .clip_backend import INDEX_FILE, feature_vector, load_clip, read_index
+else:  # Also support python src/search_engine.py
+    from clip_backend import INDEX_FILE, feature_vector, load_clip, read_index
+
+
+def detect_intent(query):
+    text = query.lower().strip()
+    if text.startswith(("a ", "an ", "the ", "photo of", "image of", "picture of", "screenshot of")):
+        return text
+    for keywords, prefix in (
+        (("screenshot", "code", "app", "ui", "chat", "message"), "a digital screenshot of"),
+        (("receipt", "document", "text", "bill", "letter"), "a scanned document showing"),
+        (("meme", "drawing", "art", "sketch", "logo", "icon"), "a graphic or illustration of"),
+        (("selfie", "face", "portrait"), "a close-up portrait of"),
+    ):
+        if any(word in text for word in keywords):
+            return f"{prefix} {text}"
+    return f"a high-quality photo of {text}"
 
 
 class SemanticSearchEngine:
-
     def __init__(self, embeddings_file=None):
-
-        print("Loading search engine...")
-
-        self.device = (
-            "cuda" if torch.cuda.is_available() else "cpu"
-        )
-
-        self.model_name = "openai/clip-vit-base-patch32"
-
-        self.model = CLIPModel.from_pretrained(
-            self.model_name
-        ).to(self.device)
-
-        self.processor = CLIPProcessor.from_pretrained(
-            self.model_name
-        )
-
-        self.model.eval()
-
-        if embeddings_file is None:
-            embeddings_file = (
-                Path(__file__).parent.parent
-                / "image_embeddings.npz"
-            )
-
-        data = np.load(embeddings_file)
-
-        self.image_paths = data["image_paths"]
-        self.image_embeddings = data["embeddings"]
-
-        print(
-            f"Loaded {len(self.image_paths)} image embeddings"
-        )
+        self.image_embeddings, self.image_paths, _, _ = read_index(embeddings_file or INDEX_FILE)
+        if len(self.image_paths):
+            self.model, self.processor, self.device = load_clip()
+            if self.image_embeddings.shape[1] != self.model.config.projection_dim:
+                raise ValueError("Index dimensions differ from CLIP. Rebuild the index.")
 
     def generate_text_embedding(self, query):
+        import torch
 
-        inputs = self.processor(
-            text=[query],
-            return_tensors="pt",
-            padding=True,
-            truncation=True
-        )
-
-        inputs = {
-            key: value.to(self.device)
-            for key, value in inputs.items()
-        }
-
+        inputs = self.processor(text=[query], return_tensors="pt", padding=True,
+                                truncation=True).to(self.device)
         with torch.no_grad():
+            output = self.model.get_text_features(**inputs)
+            return feature_vector(output, self.model.text_projection)
 
-            text_outputs = self.model.text_model(
-                **inputs
-            )
+    def search(self, query, top_k=5, *, rewrite_prompt=True):
+        limit = max(0, min(top_k, len(self.image_paths)))
+        if not limit or not query.strip():
+            return []
+        vector = self.generate_text_embedding(detect_intent(query) if rewrite_prompt else query)
+        scores = self.image_embeddings @ vector
+        order = np.argsort(-scores, kind="stable")[:limit]
+        return [{"image_path": str(self.image_paths[i]), "score": float(scores[i])} for i in order]
 
-            pooled_output = text_outputs.pooler_output
 
-            text_features = self.model.text_projection(
-                pooled_output
-            )
-
-            text_features = text_features / text_features.norm(
-                dim=-1,
-                keepdim=True
-            )
-
-        return text_features.cpu().numpy()[0]
-
-    def search(self, query, top_k=5):
-
-        query_embedding = self.generate_text_embedding(
-            query
-        )
-
-        # Cosine similarity: embeddings are already normalized
-        similarities = (
-            self.image_embeddings @ query_embedding
-        )
-
-        # Get the indices of the highest scores
-        top_indices = np.argsort(similarities)[::-1][:top_k]
-
-        results = []
-
-        for index in top_indices:
-
-            results.append({
-                "image_path": self.image_paths[index],
-                "score": float(similarities[index])
-            })
-
-        return results
+def main():
+    parser = argparse.ArgumentParser(description="Search a local photo index")
+    parser.add_argument("--index-file", type=Path, default=INDEX_FILE)
+    args = parser.parse_args()
+    try:
+        engine = SemanticSearchEngine(args.index_file)
+        if not len(engine.image_paths):
+            print("Index is empty. Run the indexer to add photos.")
+            return
+        print("Semantic Photo Search (type 'exit' to quit)")
+        while True:
+            query = input("Describe the photo: ").strip()
+            if query.lower() == "exit":
+                break
+            for rank, result in enumerate(engine.search(query), 1):
+                print(f"{rank}. {Path(result['image_path']).name} | Similarity: {result['score']:.4f}")
+    except (ValueError, OSError, RuntimeError) as exc:
+        parser.exit(1, f"Search failed: {exc}\n")
 
 
 if __name__ == "__main__":
-
-    engine = SemanticSearchEngine()
-
-    print("\nSemantic Photo Search")
-    print("Type 'exit' to quit")
-
-    while True:
-
-        query = input("\nDescribe the photo: ").strip()
-
-        if query.lower() == "exit":
-            break
-
-        if not query:
-            continue
-
-        results = engine.search(query, top_k=5)
-
-        print("\nTop matching photos:\n")
-
-        for rank, result in enumerate(results, start=1):
-
-            filename = Path(
-                result["image_path"]
-            ).name
-
-            score = result["score"]
-
-            print(
-                f"{rank}. {filename} "
-                f"| Similarity: {score:.4f}"
-            )
+    main()

@@ -1,125 +1,127 @@
-
+import argparse
+import hashlib
+import os
 from pathlib import Path
+import sys
+import tempfile
 
-import torch
 import numpy as np
-from PIL import Image
-from transformers import CLIPModel, CLIPProcessor
+
+if __package__:
+    from .clip_backend import INDEX_FILE, feature_vector, load_clip, read_index
+else:  # Also support python src/image_indexer.py
+    from clip_backend import INDEX_FILE, feature_vector, load_clip, read_index
+
+DATA_DIR = Path("data/coco_val2017/val2017")
+SUPPORTED_FORMATS = (".jpg", ".jpeg", ".png", ".webp")
 
 
-class ImageIndexer:
+def compute_sha256(filepath):
+    with open(filepath, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
-    def __init__(self):
-        print("Loading CLIP model...")
 
-        self.device = (
-            "cuda" if torch.cuda.is_available() else "cpu"
-        )
+def save_index_atomically(index_file, records):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=index_file.parent, suffix=".npz", delete=False) as stream:
+            temporary = stream.name
+            np.savez_compressed(stream, image_paths=np.array(list(records)),
+                                hashes=np.array([digest for digest, _ in records.values()]),
+                                embeddings=np.stack([row for _, row in records.values()]))
+            stream.flush()
+            os.fsync(stream.fileno())
+        _, _, _, needs_normalization = read_index(temporary)
+        if needs_normalization:
+            raise ValueError("Staged index does not contain unit float32 vectors")
+        os.replace(temporary, index_file)
+    finally:
+        if temporary is not None:
+            Path(temporary).unlink(missing_ok=True)
 
-        self.model_name = "openai/clip-vit-base-patch32"
 
-        self.model = CLIPModel.from_pretrained(
-            self.model_name
-        ).to(self.device)
+def encode_image(path, model, processor, device):
+    import torch
+    from PIL import Image
 
-        self.processor = CLIPProcessor.from_pretrained(
-            self.model_name
-        )
+    with Image.open(path) as image:
+        inputs = processor(images=image.convert("RGB"), return_tensors="pt").to(device)
+    with torch.no_grad():
+        return feature_vector(model.get_image_features(**inputs), model.visual_projection)
 
-        self.model.eval()
 
-        print(f"Model loaded on {self.device}")
+def scan_error(exc):
+    raise exc
 
-    # IMPORTANT: This method must be inside the class
-    def generate_embedding(self, image_path):
 
-        image = Image.open(image_path).convert("RGB")
+def update_index(args):
+    if not args.data_dir.is_dir():
+        raise ValueError(f"Gallery directory missing: {args.data_dir}")
+    files = sorted(os.path.join(root, name)
+                   for root, _, names in os.walk(args.data_dir, onerror=scan_error)
+                   for name in names if name.lower().endswith(SUPPORTED_FORMATS))
+    if not files:
+        raise ValueError(f"No supported images in {args.data_dir}")
 
-        inputs = self.processor(
-            images=image,
-            return_tensors="pt"
-        )
+    existing = {}
+    needs_save = False
+    if not args.rebuild and args.index_file.exists():
+        rows, paths, hashes, needs_save = read_index(args.index_file)
+        # A legacy row without a digest cannot establish that its file is unchanged.
+        digests = hashes if hashes is not None else [None] * len(paths)
+        existing = dict(zip(paths, zip(digests, rows)))
 
-        pixel_values = inputs["pixel_values"].to(
-            self.device
-        )
+    by_hash = {digest: row for digest, row in existing.values() if digest}
+    records = {}
+    pending = {}
+    unchanged = reused = modified = 0
+    for path in files:
+        digest = compute_sha256(path)
+        prior = existing.get(path)
+        if prior is not None and prior[0] == digest:
+            records[path] = prior
+            unchanged += 1
+        elif digest in by_hash:
+            records[path] = (digest, by_hash[digest])
+            reused += 1
+        else:
+            pending[path] = digest
+            modified += prior is not None
 
-        with torch.no_grad():
-
-            vision_outputs = self.model.vision_model(
-                pixel_values=pixel_values
-            )
-
-            pooled_output = vision_outputs.pooler_output
-
-            image_features = self.model.visual_projection(
-                pooled_output
-            )
-
-            image_features = image_features / image_features.norm(
-                dim=-1,
-                keepdim=True
-            )
-
-        return image_features.cpu().numpy()[0]
-
-    # IMPORTANT: This method must also be inside the class
-
-    def index_folder(self, folder_path):
-
-        folder = Path(folder_path)
-
-        image_paths = []
-        embeddings = []
-
-        supported_formats = {
-            ".jpg", ".jpeg", ".png", ".webp"
-        }
-
-        image_files = sorted([
-            file for file in folder.iterdir()
-            if file.suffix.lower() in supported_formats
-        ])
-
-        print(f"Found {len(image_files)} images")
-
-        for image_path in image_files:
-
+    deleted = len(existing.keys() - set(files))
+    print(f"On disk: {len(files)} | Indexed: {len(existing)} | Unchanged: {unchanged} | "
+          f"Reused by hash: {reused} | Deleted: {deleted}\n"
+          f"To encode: {len(pending)} (new: {len(pending) - modified}, modified: {modified})")
+    if args.status:
+        return
+    if not (pending or reused or deleted or needs_save):
+        print("Index is up to date.")
+        return
+    if pending:
+        model, processor, device = load_clip()
+        for path, digest in pending.items():
             try:
-                embedding = self.generate_embedding(image_path)
+                row = encode_image(path, model, processor, device)
+            except Exception as exc:
+                raise RuntimeError(f"Could not encode {path}: {exc}") from exc
+            records[path] = (digest, row)
 
-                image_paths.append(str(image_path))
-                embeddings.append(embedding)
+    save_index_atomically(args.index_file, records)
+    print(f"Saved {len(records)} images to {args.index_file}")
 
-                print(f"Indexed: {image_path.name}")
 
-            except Exception as error:
-                print(f"Failed: {image_path.name} - {error}")
-
-        return image_paths, embeddings
+def main():
+    parser = argparse.ArgumentParser(description="Incrementally index local photos")
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    parser.add_argument("--index-file", type=Path, default=INDEX_FILE)
+    parser.add_argument("--rebuild", action="store_true", help="Ignore the existing index")
+    parser.add_argument("--status", action="store_true", help="Report changes without writing")
+    try:
+        update_index(parser.parse_args())
+    except Exception as exc:
+        print(f"Index update failed. Previous index preserved. {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
-
-    indexer = ImageIndexer()
-
-    folder = (
-        Path(__file__).parent.parent
-        / "data"
-        / "coco_val2017"
-        / "val2017"
-    )
-
-    image_paths, embeddings = indexer.index_folder(folder)
-
-    if embeddings:
-
-        np.savez(
-            "image_embeddings.npz",
-            image_paths=np.array(image_paths),
-            embeddings=np.array(embeddings)
-        )
-
-        print("\nIndexing completed!")
-        print(f"Total images indexed: {len(image_paths)}")
-
+    main()
