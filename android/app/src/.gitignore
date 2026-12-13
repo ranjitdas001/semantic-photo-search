@@ -1,0 +1,2 @@
+# The repository's dataset rule also matches Kotlin data packages.
+!*/java/com/ranjit/semanticphotosearch/data/

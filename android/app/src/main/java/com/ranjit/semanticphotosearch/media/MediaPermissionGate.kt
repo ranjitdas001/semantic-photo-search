@@ -36,7 +36,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private enum class PhotoAccess { FULL, SELECTED, DENIED }
+internal enum class PhotoAccess { FULL, SELECTED, DENIED }
 
 private fun photoPermissions() = when {
     Build.VERSION.SDK_INT >= 34 -> arrayOf(READ_MEDIA_IMAGES, READ_MEDIA_VISUAL_USER_SELECTED)
@@ -44,7 +44,7 @@ private fun photoPermissions() = when {
     else -> arrayOf(READ_EXTERNAL_STORAGE)
 }
 
-private fun Context.photoAccess(): PhotoAccess {
+internal fun Context.photoAccess(): PhotoAccess {
     fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     return when {
         granted(photoPermissions().first()) -> PhotoAccess.FULL
@@ -54,7 +54,9 @@ private fun Context.photoAccess(): PhotoAccess {
 }
 
 @Composable
-fun MediaPermissionGate() {
+fun MediaPermissionGate(
+    controls: @Composable (galleryCount: Int, selectedIds: Set<Long>?) -> Unit = { _, _ -> },
+) {
     val context = LocalContext.current
     var access by remember { mutableStateOf(context.photoAccess()) }
     var requested by rememberSaveable { mutableStateOf(false) }
@@ -101,12 +103,17 @@ fun MediaPermissionGate() {
                     }
                 }
                 var count by remember(revision) { mutableStateOf<Int?>(null) }
+                var selectedIds by remember(revision) { mutableStateOf<Set<Long>?>(null) }
                 var failed by remember(revision) { mutableStateOf(false) }
                 LaunchedEffect(revision) {
                     try {
-                        count = withContext(Dispatchers.IO) {
-                            MediaStoreScanner.scan(context.contentResolver)
+                        val selection = if (access == PhotoAccess.SELECTED) mutableSetOf<Long>() else null
+                        val scanned = withContext(Dispatchers.IO) {
+                            if (selection == null) MediaStoreScanner.scan(context.contentResolver)
+                            else MediaStoreScanner.scan(context.contentResolver) { selection.add(it.mediaId) }
                         }
+                        selectedIds = selection
+                        count = scanned
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: RuntimeException) {
@@ -123,6 +130,7 @@ fun MediaPermissionGate() {
                 TextButton(onClick = { refresh() }, enabled = failed || count != null) {
                     Text("Re-scan")
                 }
+                count?.let { controls(it, selectedIds) }
             }
         }
     }

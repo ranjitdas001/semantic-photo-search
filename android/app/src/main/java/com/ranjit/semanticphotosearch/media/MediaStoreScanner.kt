@@ -2,6 +2,7 @@ package com.ranjit.semanticphotosearch.media
 
 import android.content.ContentResolver
 import android.content.ContentUris
+import android.content.Context
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -21,12 +22,20 @@ data class GalleryMediaItem(
 
 object MediaStoreScanner {
     /** Blocking. Supply a visitor to consume one row at a time, or omit it for a count only. */
-    fun scan(resolver: ContentResolver, onItem: ((GalleryMediaItem) -> Unit)? = null): Int {
+    fun scan(resolver: ContentResolver, onItem: ((GalleryMediaItem) -> Unit)? = null): Int =
+        consume(query(resolver), onItem)
+
+    /** A failed query must never be interpreted as confirmation of mass deletion. */
+    fun scanAll(context: Context): List<GalleryMediaItem> = buildList {
+        val cursor = query(context.contentResolver) ?: throw IOException("Gallery unavailable")
+        consume(cursor) { add(it) }
+    }
+
+    private fun query(resolver: ContentResolver): Cursor? {
         val columns = arrayOf(Media._ID, Media.DATE_MODIFIED, Media.SIZE, Media.DISPLAY_NAME)
-        val cursor = resolver.query(
+        return resolver.query(
             Media.EXTERNAL_CONTENT_URI, columns, "${Media.SIZE} > 0", null, "${Media.DATE_MODIFIED} DESC",
         )
-        return consume(cursor, onItem)
     }
 
     internal fun consume(cursor: Cursor?, onItem: ((GalleryMediaItem) -> Unit)? = null): Int {
