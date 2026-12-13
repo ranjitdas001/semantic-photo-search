@@ -1,6 +1,9 @@
 package com.ranjit.semanticphotosearch
 
+import android.content.Context
+import android.graphics.BitmapFactory
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,13 +15,23 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.ranjit.semanticphotosearch.ml.ClipEncoderManager
+import com.ranjit.semanticphotosearch.ml.cosineSimilarity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.IOException
+import kotlin.math.abs
 
 private val assetsToCheck = listOf(
     "clip_image_xnnpack.pte", "clip_text_xnnpack.pte", "vocab.json", "merges.txt",
@@ -67,6 +80,7 @@ private fun AssetScreen() {
             }
             val ready = sizes.values.count { it > 0 }
             Text("$ready of ${sizes.size} assets available", style = MaterialTheme.typography.titleMedium)
+            ParitySelfTest(ready == sizes.size)
             OutlinedCard(Modifier.fillMaxWidth()) {
                 sizes.entries.forEachIndexed { index, (name, bytes) ->
                     if (index > 0) HorizontalDivider()
@@ -85,5 +99,70 @@ private fun AssetScreen() {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ParitySelfTest(available: Boolean) {
+    val app = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var running by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<String?>(null) }
+    Button(
+        enabled = available && !running,
+        onClick = {
+            running = true
+            result = null
+            scope.launch {
+                try {
+                    result = withContext(Dispatchers.IO) { runParity(app) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    result = "Self-test failed. ${error.message ?: error.javaClass.simpleName}"
+                } catch (error: LinkageError) {
+                    result = "Could not load ExecuTorch. ${error.message}"
+                } finally {
+                    running = false
+                }
+            }
+        },
+    ) {
+        Text(if (running) "Checking image and text encoders…" else "Run Parity Self-Test")
+    }
+    if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
+    result?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+}
+
+private fun runParity(app: Context): String {
+    val fixture = app.assets.open("parity_fixture.json").bufferedReader().use { JSONObject(it.readText()) }
+    val queries = fixture.getJSONArray("queries")
+    val dog = (0 until queries.length()).map { queries.getJSONObject(it) }
+        .first { it.getString("query") == "a dog" }
+    val expected = dog.getDouble("image_cosine").toFloat()
+    val bitmap = app.assets.open(fixture.getString("image")).use {
+        checkNotNull(BitmapFactory.decodeStream(it)) { "Cannot decode sample photo" }
+    }
+    val manager = ClipEncoderManager(app)
+    try {
+        // Warm each tower separately so first-use extraction and model loading
+        // do not dominate the displayed on-device timings.
+        manager.encodeImage(bitmap)
+        val start = SystemClock.elapsedRealtime()
+        val image = manager.encodeImage(bitmap)
+        val imageMs = SystemClock.elapsedRealtime() - start
+        manager.releaseImageEncoder()
+        manager.encodeText("a dog")
+        val textStart = SystemClock.elapsedRealtime()
+        val text = manager.encodeText("a dog")
+        val textMs = SystemClock.elapsedRealtime() - textStart
+        val score = cosineSimilarity(image, text)
+        val status = if (abs(score - expected) <= 0.01f) "Passed" else "Outside tolerance"
+        return "$status · “a dog”\n" +
+            "Cosine %.5f · Expected %.5f (±0.01)\n".format(score, expected) +
+            "Warm inference including preprocessing\nImage $imageMs ms · Text $textMs ms"
+    } finally {
+        bitmap.recycle()
+        manager.releaseAll()
     }
 }

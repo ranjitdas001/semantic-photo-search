@@ -5,6 +5,13 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val parityAssets = layout.buildDirectory.dir("generated/parityAssets")
+val stageParityFixture by tasks.registering(Sync::class) {
+    from(rootProject.file("../export/parity_fixture.json"))
+    into(parityAssets)
+}
+tasks.named("preBuild") { dependsOn(stageParityFixture) }
+
 android {
     namespace = "com.ranjit.semanticphotosearch"
     compileSdk = 35
@@ -15,9 +22,11 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildFeatures { compose = true }
+    sourceSets["main"].assets.srcDir(parityAssets)
     androidResources { noCompress += "pte" }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -55,4 +64,6 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
