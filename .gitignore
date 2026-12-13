@@ -1,6 +1,17 @@
 
 # Virtual environment
 .venv/
+.venv-export/
+*.pte
+export/android_assets/*.pte
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/*.pte
+android/app/libs/executorch.aar
+android/.idea/
+android/.kotlin/
 venv/
 
 # Python cache

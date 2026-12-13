@@ -67,3 +67,33 @@ python eval/run_benchmark.py --score-labels eval/benchmark_results.json
 ```
 
 The JSON and HTML stay out of Git because they contain local paths and thumbnails. Back up and move a labeled JSON before rerunning retrieval.
+
+## Export CLIP for Android
+
+Use a separate environment so ExecuTorch can install its compatible PyTorch version. From the repository root in 64-bit Windows PowerShell, run the following using Python 3.13.
+
+```powershell
+py -3.13 -m venv .venv-export
+& .\.venv-export\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install "executorch==1.6.0" torch "transformers>=4.53,<6" Pillow
+python export/export_clip_android.py --verify
+```
+
+The exporter tries the local Hugging Face cache first. Set `$env:HF_HUB_OFFLINE = "1"` before running it to require cached files. A first download needs network access with both offline flags unset.
+
+The FP32 export writes two XNNPACK programs in `export/android_assets/`. Both return a normalized float32 vector of shape `[1, 512]`.
+
+| Program | Inputs |
+| --- | --- |
+| `clip_image_xnnpack.pte` | RGB float32 `pixel_values` in NCHW order `[1, 3, 224, 224]`. Resize the shorter edge to 224 with bicubic sampling, center crop, divide by 255, then normalize using the fixture mean and standard deviation. |
+| `clip_text_xnnpack.pte` | Int64 `input_ids` followed by int64 `attention_mask`, both `[1, 77]`. Use the saved CLIP vocabulary, BPE merges and tokenizer config with special tokens, truncation and right padding. |
+
+`--verify` runs both saved programs through the desktop ExecuTorch runtime. It checks one decoded `sample_parity.jpg` and three prompts against the original PyTorch model. The sample comes from the local COCO validation folder when available, with a generated gradient as fallback. Use `export/parity_fixture.json` to check Android tokenization, embeddings and the cosine matrix in the recorded order. The maximum allowed cosine deviation and pairwise score error are 0.001 for FP32 and 0.05 for quantized export. These are smoke-test tolerances.
+
+For optional 8da8w quantization of supported layers, keep a copy of the FP32 outputs first. A successful run replaces the same filenames.
+
+```powershell
+python -m pip install "executorch==1.6.0" torchao
+python export/export_clip_android.py --quantize --verify
+```
