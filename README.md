@@ -1,6 +1,6 @@
 # Semantic Photo Search
 
-Search a local gallery with natural-language descriptions. This Python prototype uses PyTorch and `openai/clip-vit-base-patch32` to encode images and text. Streamlit and the terminal client rank the same local NumPy index by cosine similarity. The native Android app is planned.
+Search local photos by description with `openai/clip-vit-base-patch32`. The native [Android app](#android-build-and-installation) runs both encoders on-device using ExecuTorch and stores embeddings in Room. The Python prototype uses PyTorch and a NumPy index shared by Streamlit and the terminal client.
 
 ## Set up on Windows
 
@@ -97,3 +97,42 @@ For optional 8da8w quantization of supported layers, keep a copy of the FP32 out
 python -m pip install "executorch==1.6.0" torchao
 python export/export_clip_android.py --quantize --verify
 ```
+
+## Android build and installation
+
+Open `android/` in Android Studio or use PowerShell from the repository root. Install Android SDK 35, platform-tools and JDK 17 or a compatible Android Studio JBR. Use an Android 8.0+ device (API 26+) with USB debugging enabled. The first Gradle build may need network access.
+
+1. Use the verified FP32 [export](#export-clip-for-android). Keep `export/parity_fixture.json` with its matching tokenizer and models. Gradle stages the fixture automatically.
+2. Place the matching ExecuTorch **1.6.0 XNNPACK** AAR at `android/app/libs/executorch.aar`. The local file takes precedence over the Maven fallback. Keep the AAR and large `.pte` programs out of Git.
+3. If the assets are not already staged, copy the matching set. Replacing a model may require rebuilding the index with a new model version.
+
+```powershell
+$assets = "android/app/src/main/assets"
+New-Item -ItemType Directory -Force -Path $assets | Out-Null
+foreach ($name in @("clip_image_xnnpack.pte", "clip_text_xnnpack.pte", "vocab.json", "merges.txt", "tokenizer_config.json", "sample_parity.jpg")) {
+    Copy-Item "export/android_assets/$name" -Destination $assets -ErrorAction Stop
+}
+```
+
+4. Set the paths for your installation, connect the phone, authorize debugging and run the Gradle wrapper.
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+Set-Location android
+.\gradlew.bat testDebugUnitTest assembleDebug
+& "$env:ANDROID_HOME\platform-tools\adb.exe" devices -l
+.\gradlew.bat installDebug
+```
+
+The debug APK is at `android/app/build/outputs/apk/debug/app-debug.apk`. Allow room for the APK and the extracted model files. The app builds its own phone index. No desktop photos or NumPy index need to be copied.
+
+### Airplane-mode check
+
+1. Enable airplane mode and turn Wi-Fi off. Open **Semantic Photo Search**. Tap the info icon, check all four assets and run **Run Parity Self-Test** while indexing is idle. Expect the sample cosine to be within 0.01 of the fixture.
+2. Grant photo access. On Android 14+, try a selection containing known subjects. Tap **Index**, watch the counts, then **Stop** and **Resume**. Completed batches should be reused. A second run on an unchanged library should finish without re-encoding photos.
+3. Tap **Dog** or describe a known photo and press Search. Check the result count, latency and scores. Open a tile, check the preview and try **Open in Gallery**. This last action hands the selected URI to another app.
+4. Try `d`, `aqewsz` and a description absent from the library. Invalid input should show guidance. Queries without a qualifying match should show no photos. Record false matches for evaluation.
+5. Change the accessible selection or add a photo. Return and tap **Re-scan** to refresh visibility, then **Index** to encode changes. Confirm removed photos are excluded. Restore your connectivity settings when finished.
+
+Search returns up to 24 results and accepts descriptions of 3–256 characters after trimming. The local word check allows common typos. Each tile shows cosine similarity. Raw prompts gave higher Precision@5 in the [desktop benchmark](eval/benchmark_report.md). To experiment with rewriting, pass `config = SearchConfig(rewritePrompt = true)` when creating the repository in `SearchViewModel.kt`.

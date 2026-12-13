@@ -2,53 +2,67 @@
 
 ## 1. Project Goal, Overview & Current Status
 
-The MCA third-semester minor project aims to let people search their Android gallery by description while keeping photos, embeddings and queries on-device. The Python prototype uses CLIP image and text encoders, a local NumPy index, and a shared search backend for Streamlit and the terminal. The Android implementation is pending.
-
-**Verification scope.** Four repeatable fixture tests cover index creation, incremental changes, ranking parity through the Streamlit entry point, and failure recovery. The benchmark ran with offline flags and cached CLIP weights on a 5,000-photo index. Browser rendering, CUDA performance and manually graded relevance remain open.
+This MCA third-semester minor project lets people find gallery photos by description while keeping indexing and search on the phone. The Python prototype uses CLIP, NumPy, Streamlit and a terminal client. The native Android debug app connects MediaStore, ExecuTorch, Room and a Compose gallery. Core offline search works on the Moto G62 5G. Retrieval quality and device performance still need measurement.
 
 ## 2. Completed Features (Verified in Codebase)
+
+### Python and model export
 
 | Component | Implementation |
 | --- | --- |
 | Indexing pipeline | `src/image_indexer.py` scans JPG/JPEG, PNG and WebP files, identifies changes by SHA-256 and reuses matching content after moves. Use `--status`, default incremental mode or `--rebuild`. Gallery and index paths are configurable. Only pending encodes load CLIP. Hashless legacy rows are re-encoded on update. |
 | Index safety | Missing or empty galleries, unreadable files, invalid archives and failed encodes abort the update. The writer flushes, syncs and validates a unique same-directory temporary NPZ, then calls `os.replace`. New and retained rows are unit-length float32. |
 | Model and search | `src/clip_backend.py` handles tensor and pooled CLIP outputs and applies visual projection when pooled width differs from the output width. It validates NPZ keys, shapes, row counts and vector norms, converting legacy vectors once on load. `SemanticSearchEngine.search()` uses shared intent rewriting, text-only inference with truncation and padding, stable cosine ranking and bounded result counts. Empty indexes require no model. |
-| Streamlit UI | Suggestion chips, a hero image and a three-column grid use the shared rankings. The best score below `0.22` produces a low-confidence guess. Grid results must score at least `max(0.22, best_score - 0.04)`. Index mtime invalidates the cached engine on rerun. Unreadable images surface a warning. |
+| Streamlit UI | `app.py` uses `src/query_validation.py` for offline word and typo checks and `src/gallery_search.py` for confidence filtering and multi-part scene checks. The gallery can display one possible match or no relevant photos. |
 | Offline setup and hygiene | Both clients and the indexer share cache-first loading for `openai/clip-vit-base-patch32`. Forced offline mode disables the online fallback. `README.md` documents setup and commands. `.gitignore` excludes model weights, datasets, indexes, environments and test artifacts. The unused empty launcher was removed. |
+| Android export | `export/export_clip_android.py` exports normalized image and text towers for ExecuTorch XNNPACK, tokenizer assets and a parity fixture. The FP32 path is the baseline. Quantization is optional. |
+
+### Android migration
+
+Paths below are relative to `android/app/src/main/java/com/ranjit/semanticphotosearch/`.
+
+| Milestone | Implementation |
+| --- | --- |
+| Native inference | Kotlin, Compose and the local ExecuTorch 1.6.0 AAR. `ml/` handles image preprocessing, byte-level BPE and independent image/text modules. Model & Diagnostics checks assets and runs the sample cosine comparison. |
+| Gallery access | `media/` handles full, selected and denied access, content URIs and sampled software decoding. Search rechecks visible IDs on resume and re-scan. |
+| Local storage | `data/db/` stores 512 float32 values per image (2,048 bytes), MediaStore identity, modification time, size and model version. Incremental sync compares metadata and reconciles deletions. |
+| Background indexing | `worker/` checkpoints up to 16 encodings per batch. Unique WorkManager jobs support foreground `dataSync`, cancellation, linear backoff and foreground recovery for queued work. |
+| Search | `search/` validates input locally, serializes text inference, and ranks accessible rows in a contiguous in-memory snapshot updated by Room. The default limit is 24. Raw prompts are the default. |
+| Gallery UI | `ui/` and `MainActivity.kt` handle cancellable submissions, suggestions, index controls, distinct empty states, latency, a three-column Coil grid, full-screen preview and Open in Gallery. |
+
+**Ranking rules.** Scores below 0.22 are rejected. A single-concept best score from 0.22 to below 0.25 yields one possible match. Otherwise keep scores at least `max(0.22, best - 0.04)`. For recognized two-part scenes, both cues must score at least 0.22 on the same photo and the best surviving full-query score must reach 0.25.
+
+**Evidence.** The [Python benchmark](eval/benchmark_report.md) reports 89.2% raw versus 87.7% rewritten Precision@5 across 13 in-domain queries. Both achieved 100% Hit@5. The five additional queries all had relevant images after the gallery changed. Android JVM tests cover assets, tokenization, sampling, serialization, incremental changes, scheduler configuration, search ranking, selection changes and filtering with synthetic vectors.
+
+**Android verification, 14 December 2026.** All 19 JVM tests passed, including a Room integration test using the bundled vocabulary and synthetic embeddings. Gradle built the debug APK and installed it on a Moto G62 5G running Android 13.
+
+**Manual device check.** The user confirmed that gallery indexing and photo search work, the app works offline, and both gibberish and single-character queries trigger validation messages. Rejection of meaningful descriptions with no matching photo still needs testing.
 
 ## 3. Audit of Current Gaps, Stubs & Technical Debt
 
+- No confirmed no-match benchmark exists yet. CLIP similarity is a heuristic, and the local vocabulary can reject unfamiliar names. Android adds a 256-character query limit.
+- Each Room update rebuilds the in-memory snapshot. Measure peak memory during indexing and search, especially on large galleries. The bundled FP32 weights also require app-private extraction space.
+- Android image resizing and decoding can differ from desktop preprocessing. Check retrieval on the same photos and queries across both platforms.
 - Indexing hashes every file and encodes changed images individually. The archive lacks model and schema version metadata. Atomic replacement protects readers, but concurrent writers can supersede each other's updates.
-- On CPU, median search latency was 51.6 ms raw and 52.9 ms rewritten. Rewriting changed six of 18 top results. Both modes accepted all five expected no-match queries at the current floor. Manual grades are pending. See `eval/benchmark_report.md` for the sweep. Streamlit reloads the model along with the index when its timestamp changes.
 - `src/extract_dataset.py` targets a hardcoded Windows pickle path and writes to `data/photos`. The indexer's default gallery is `data/coco_val2017/val2017`. The extractor creates its output directory on import.
-- No Android scaffold, mobile model, Room schema or gallery integration exists yet.
 
 ## 4. Remaining Development Roadmap
 
 ### Part A — Python Prototype Polish
 
-1. Exercise image encoding and Streamlit controls on a real gallery and measure CUDA performance where available.
-2. Add concurrent-writer protection and persist model/schema identity before changing encoders.
-3. Grade the benchmark's top-five results, compare Precision@5, Hit@5 and graded OOD false positives, then evaluate threshold changes.
-4. Benchmark gallery scans and batched encoding. Make the optional extractor's input and output configurable.
+1. Label genuinely absent scenes and compare rejection rates with recall on known positives before tuning thresholds.
+2. Measure batched indexing, add writer coordination and schema metadata, and make the optional extractor configurable.
 
 ### Part B — Native Android App Migration
 
-All milestones below are pending.
-
-1. Create a Kotlin/Jetpack Compose project and select target devices, Android versions and measurable latency, storage and battery budgets.
-2. Evaluate a lightweight paired image/text model such as MobileCLIP. Export both encoders for ONNX Runtime or LiteRT, package tokenizer and image preprocessing assets, then evaluate quantization. Compare Android vectors and top-K results with the same model in Python before choosing a build.
-3. Integrate MediaStore gallery access with version-appropriate permissions. Read through content URIs, decode bounded-size images and handle limited access, revoked permissions, edits and deletions.
-4. Define a Room/SQLite schema for media identity, change metadata, hash, embedding blob and model version. Validate vector dimensions and implement local cosine top-K over normalized embeddings. Benchmark a linear scan before adding a vector index.
-5. Implement unique, resumable WorkManager jobs for initial and incremental indexing. Checkpoint bounded batches, reconcile changed and deleted media transactionally, and test cancellation, retries, process death and model upgrades.
-6. Build Compose screens for permission onboarding, indexing progress, search, low-confidence or empty results, and photo viewing. Keep inference and gallery processing local.
-7. Test in airplane mode on target devices. Measure indexing throughput, memory, storage per photo, search latency, battery and thermal impact across gallery sizes. Compare retrieval quality with the Python baseline and verify that no photos or queries leave the device.
+1. Follow the [airplane-mode checklist](README.md#airplane-mode-check) on a real device. Cover permission changes, process interruption, incremental updates and preview failures.
+2. Record cold and warm latency, memory, storage, throughput, battery and thermal impact across gallery sizes. Compare top-K results with Python using identical prompts.
+3. Evaluate smaller or quantized models against the FP32 baseline. Version any incompatible embeddings and test rebuilds before distribution.
 
 ## 5. Prioritized Next Steps
 
-- [x] Protect the previous index on failed scans, encodes and replacement. Verify with temporary fixtures.
-- [x] Share one normalized scoring path and verify identical UI/CLI ordering on a small fixture.
-- [x] Document cache provisioning, offline flags, indexing and both search entry points.
-- [x] Run repeatable fixture tests and benchmark raw and rewritten retrieval using cached weights.
-- [ ] Grade the contact sheet and evaluate labeled retrieval quality before adjusting thresholds.
-- [ ] Establish the mobile encoder baseline on a target Android device.
+- [x] Verify indexing, photo search, input validation and offline operation on the Moto G62 5G.
+- [ ] Check full-screen preview, Open in Gallery and indexing recovery after an interruption.
+- [ ] Test limited access and revocation on Android 14+.
+- [ ] Measure no-match errors and on-device retrieval quality.
+- [ ] Profile full-gallery indexing and search before optimizing model size or snapshot updates.

@@ -1,16 +1,12 @@
 package com.ranjit.semanticphotosearch
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -23,26 +19,22 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.work.WorkInfo
-import com.ranjit.semanticphotosearch.data.db.AppDatabase
-import com.ranjit.semanticphotosearch.media.MediaPermissionGate
 import com.ranjit.semanticphotosearch.ml.ClipEncoderManager
 import com.ranjit.semanticphotosearch.ml.cosineSimilarity
+import com.ranjit.semanticphotosearch.ui.SearchScreen
 import com.ranjit.semanticphotosearch.worker.IndexScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -70,23 +62,23 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            val colors = if (isSystemInDarkTheme()) {
-                darkColorScheme(primary = Color(0xFF81DACE), surface = Color(0xFF192322))
-            } else {
-                lightColorScheme(primary = Color(0xFF006B60), surface = Color.White)
+            val dark = isSystemInDarkTheme()
+            val colors = when {
+                Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(this)
+                Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(this)
+                dark -> darkColorScheme(primary = Color(0xFF81DACE), surface = Color(0xFF192322))
+                else -> lightColorScheme(primary = Color(0xFF006B60), surface = Color.White)
             }
-            MaterialTheme(colorScheme = colors) { AssetScreen() }
+            MaterialTheme(colorScheme = colors) {
+                SearchScreen { indexing -> ModelDiagnostics(indexing) }
+            }
         }
     }
 }
 
 @Composable
-private fun AssetScreen() {
-    val app = LocalContext.current.applicationContext
-    val assets = app.assets
-    val work by remember(app) { IndexScheduler.observeWorkInfo(app) }
-        .collectAsStateWithLifecycle(initialValue = null)
-    val indexing = work?.state?.isFinished == false
+private fun ModelDiagnostics(indexing: Boolean) {
+    val assets = LocalContext.current.assets
     val sizes by produceState<Map<String, Long>>(emptyMap(), assets) {
         value = withContext(Dispatchers.IO) {
             assetsToCheck.associateWith { name ->
@@ -98,104 +90,37 @@ private fun AssetScreen() {
             }
         }
     }
-    Scaffold { padding ->
-        Column(
-            Modifier.padding(padding).verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text("Semantic Photo Search", style = MaterialTheme.typography.headlineMedium)
-            MediaPermissionGate { galleryCount, selectedIds ->
-                IndexControls(galleryCount, selectedIds, work)
-            }
-            Text("CLIP ViT-B/32  ·  ExecuTorch 1.6.0", color = MaterialTheme.colorScheme.primary)
-            if (sizes.isEmpty()) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                return@Column
-            }
-            val ready = sizes.values.count { it > 0 }
-            Text("$ready of ${sizes.size} assets available", style = MaterialTheme.typography.titleMedium)
-            ParitySelfTest(ready == sizes.size && !indexing)
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                sizes.entries.forEachIndexed { index, (name, bytes) ->
-                    if (index > 0) HorizontalDivider()
-                    ListItem(
-                        headlineContent = { Text(name) },
-                        supportingContent = {
-                            if (bytes > 0) {
-                                val size = if (bytes >= 1048576) "%.2f MiB".format(bytes / 1048576.0)
-                                           else "%.1f KiB".format(bytes / 1024.0)
-                                Text(size, color = MaterialTheme.colorScheme.primary)
-                            } else {
-                                Text("Missing or unreadable", color = MaterialTheme.colorScheme.error)
-                            }
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun IndexControls(galleryCount: Int, selectedIds: Set<Long>?, work: WorkInfo?) {
-    val app = LocalContext.current.applicationContext
-    val indexedCount by remember(app, selectedIds) {
-        val dao = AppDatabase.getInstance(app).photoEmbeddingDao()
-        if (selectedIds == null) dao.observeCount()
-        else dao.observeIds().map { ids -> ids.count { it in selectedIds } }
-    }.collectAsStateWithLifecycle(initialValue = null)
-    Text("${indexedCount ?: "…"} / $galleryCount photos indexed")
-
-    val active = work?.state?.isFinished == false
-    val data = if (active) work?.progress else work?.outputData
-    val total = data?.getInt("total", 0) ?: 0
-    val processed = data?.getInt("processed", 0) ?: 0
-    val skipped = data?.getInt("skipped", 0) ?: 0
-    if (active) {
-        if (total > 0) {
-            LinearProgressIndicator(
-                progress = { processed.toFloat() / total },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text("$processed / $total processed · $skipped skipped")
-        } else {
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Model & Diagnostics", style = MaterialTheme.typography.headlineSmall)
+        Text("CLIP ViT-B/32  ·  ExecuTorch 1.6.0", color = MaterialTheme.colorScheme.primary)
+        if (sizes.isEmpty()) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(if (work?.state == WorkInfo.State.RUNNING) "Checking for changes…" else "Indexing queued")
+            return@Column
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (work?.state == WorkInfo.State.ENQUEUED) {
-                Button(onClick = { IndexScheduler.restartIncrementalIndex(app) }) { Text("Resume now") }
+        val ready = sizes.values.count { it > 0 }
+        Text("$ready of ${sizes.size} assets available", style = MaterialTheme.typography.titleMedium)
+        ParitySelfTest(ready == sizes.size && !indexing)
+        OutlinedCard(Modifier.fillMaxWidth()) {
+            sizes.entries.forEachIndexed { index, (name, bytes) ->
+                if (index > 0) HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text(name) },
+                    supportingContent = {
+                        if (bytes > 0) {
+                            val size = if (bytes >= 1048576) "%.2f MiB".format(bytes / 1048576.0)
+                                       else "%.1f KiB".format(bytes / 1024.0)
+                            Text(size, color = MaterialTheme.colorScheme.primary)
+                        } else {
+                            Text("Missing or unreadable", color = MaterialTheme.colorScheme.error)
+                        }
+                    },
+                )
             }
-            OutlinedButton(onClick = { IndexScheduler.cancelIndexing(app) }) { Text("Stop") }
         }
-        if (Build.VERSION.SDK_INT >= 33 &&
-            app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            var asked by rememberSaveable { mutableStateOf(false) }
-            val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-                asked = true
-            }
-            if (!asked) {
-                TextButton(onClick = { permission.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
-                    Text("Show progress in notifications")
-                }
-            }
-        }
-    } else {
-        when (work?.state) {
-            WorkInfo.State.SUCCEEDED -> Text(
-                if (total == 0) "Last scan found no photos to encode."
-                else "Last run saved ${processed - skipped} photos · $skipped skipped",
-            )
-            WorkInfo.State.CANCELLED -> Text("Stopped. Index again to resume from saved photos.")
-            WorkInfo.State.FAILED -> Text(
-                data?.getString("error") ?: "Indexing failed. Try again.",
-                color = MaterialTheme.colorScheme.error,
-            )
-            else -> Unit
-        }
-        Button(onClick = { IndexScheduler.enqueueIncrementalIndex(app) }) { Text("Index Gallery") }
+        if (indexing) Text("The self-test is available after indexing stops.")
     }
 }
 
