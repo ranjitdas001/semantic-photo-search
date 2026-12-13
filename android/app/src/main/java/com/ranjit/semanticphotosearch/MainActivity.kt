@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.ranjit.semanticphotosearch.media.MediaPermissionGate
 import com.ranjit.semanticphotosearch.ml.ClipEncoderManager
 import com.ranjit.semanticphotosearch.ml.cosineSimilarity
 import kotlinx.coroutines.CancellationException
@@ -73,6 +74,7 @@ private fun AssetScreen() {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text("Semantic Photo Search", style = MaterialTheme.typography.headlineMedium)
+            MediaPermissionGate()
             Text("CLIP ViT-B/32  ·  ExecuTorch 1.6.0", color = MaterialTheme.colorScheme.primary)
             if (sizes.isEmpty()) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
