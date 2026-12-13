@@ -1,0 +1,20 @@
+[
+  {"id":"object-1","category":"object","query":"a stop sign","expect_match":true},
+  {"id":"object-2","category":"object","query":"a zebra","expect_match":true},
+  {"id":"object-3","category":"object","query":"dog","expect_match":true},
+  {"id":"object-4","category":"object","query":"laptop","expect_match":true},
+  {"id":"scene-1","category":"scene","query":"a person riding a surfboard on a wave","expect_match":true},
+  {"id":"scene-2","category":"scene","query":"a dog catching a frisbee","expect_match":true},
+  {"id":"scene-3","category":"scene","query":"a red double-decker bus","expect_match":true},
+  {"id":"scene-4","category":"scene","query":"a laptop on a wooden desk","expect_match":true},
+  {"id":"abstract-1","category":"abstract","query":"healthy meal","expect_match":true},
+  {"id":"abstract-2","category":"abstract","query":"transportation","expect_match":true},
+  {"id":"abstract-3","category":"abstract","query":"portrait of a smiling person","expect_match":true},
+  {"id":"abstract-4","category":"abstract","query":"an orange sunset","expect_match":true},
+  {"id":"abstract-5","category":"abstract","query":"a dimly lit room","expect_match":true},
+  {"id":"ood-1","category":"ood","query":"screenshot of Python code","expect_match":false},
+  {"id":"ood-2","category":"ood","query":"scanned PDF invoice","expect_match":false},
+  {"id":"ood-3","category":"ood","query":"a spaceship orbiting Mars","expect_match":false},
+  {"id":"ood-4","category":"ood","query":"a Kaziranga jeep safari","expect_match":false},
+  {"id":"ood-5","category":"ood","query":"handwritten math exam paper","expect_match":false}
+]

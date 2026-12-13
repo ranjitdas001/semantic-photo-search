@@ -1,46 +1,64 @@
 import os
+from pathlib import Path
 
 import streamlit as st
 from PIL import Image
 
 from src.search_engine import INDEX_FILE, SemanticSearchEngine
+from src.gallery_search import CONFIDENT_SCORE, gallery_search
+from src.query_validation import query_error
 
-# 1. Set page config for mobile-friendly layout
-st.set_page_config(page_title="Semantic Photo Search", layout="centered", initial_sidebar_state="collapsed")
+# 1. Set page config for a persistent search sidebar and wide results area.
+st.set_page_config(page_title="Semantic Photo Search", layout="wide", initial_sidebar_state="locked")
 
-# 2. Custom CSS for App-like UI (Pills and clean spacing)
+# 2. Keep the controls compact and reserve the rest of the viewport for results.
 st.markdown("""
     <style>
-    /* Hide main menu and footer for a clean app feel */
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
-    header {visibility: hidden;}
 
-    /* Adjust top padding */
     .block-container {
-        padding-top: 2rem;
-        padding-bottom: 2rem;
+        max-width: none;
+        padding: 2rem 3rem;
     }
 
-    /* Style buttons to look like rounded suggested chips */
+    [data-testid="stSidebar"][aria-expanded="true"],
+    [data-testid="stSidebar"][aria-expanded="true"] > div:first-child {
+        min-width: 240px !important;
+        max-width: 520px !important;
+    }
+
+    [data-testid="stSidebar"] {
+        border-right: 1px solid rgba(128, 128, 128, 0.2);
+    }
+
     div.stButton > button {
-        border-radius: 20px;
-        padding: 0.2rem 1rem;
-        height: auto;
-        background-color: transparent;
-        border: 1px solid #d3d3d3;
+        width: 100%;
+        border-radius: 12px;
+        padding: 0.55rem 1rem;
     }
 
-    /* Hide standard image padding to mimic a tight gallery grid */
     [data-testid="stImage"] {
-        margin-bottom: -10px;
+        margin-bottom: 0.5rem;
+    }
+
+    @media (max-width: 768px) {
+        [data-testid="stSidebar"][aria-expanded="true"],
+        [data-testid="stSidebar"][aria-expanded="true"] > div:first-child {
+            min-width: min(240px, 82vw) !important;
+            max-width: min(520px, 82vw) !important;
+        }
+
+        .block-container {
+            padding: 1.5rem 1rem;
+        }
     }
     </style>
 """, unsafe_allow_html=True)
 
 
 @st.cache_resource(max_entries=1)
-def load_engine(filepath, modified_time):
+def load_engine(filepath, modified_time, engine_version):
     # Streamlit includes the file timestamp in the resource cache key.
     return SemanticSearchEngine(filepath)
 
@@ -48,7 +66,7 @@ def load_engine(filepath, modified_time):
 def show_photo(path, **options):
     try:
         with Image.open(path) as photo:
-            st.image(photo, **options)
+            st.image(photo, alt=f"Photo: {os.path.basename(path)}", **options)
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         st.warning(f"Could not display {os.path.basename(path)}: {exc}")
 
@@ -57,10 +75,20 @@ def set_query(value):
     st.session_state.search_query = value
 
 
-st.title("🔍 Gallery Search")
+with st.sidebar:
+    st.title("🔍 Gallery Search")
+    st.caption("Find a moment in your photo library.")
+    query = st.text_input("Search your photos", key="search_query",
+                          placeholder="e.g. a dog or San Diego sunsets")
+    st.caption("Try a search")
+    st.button("🐶 Dog", on_click=set_query, args=("dog",))
+    st.button("🌅 Sunsets", on_click=set_query, args=("sunset",))
+    st.button("📄 Docs", on_click=set_query, args=("document",))
+
 try:
     with st.spinner("Loading engine..."):
-        engine = load_engine(INDEX_FILE, os.path.getmtime(INDEX_FILE))
+        engine_file = Path(__file__).parent / "src" / "search_engine.py"
+        engine = load_engine(INDEX_FILE, os.path.getmtime(INDEX_FILE), engine_file.stat().st_mtime_ns)
 except FileNotFoundError:
     st.error("Index missing. Run python -m src.image_indexer to index your photos.")
     st.stop()
@@ -73,32 +101,39 @@ if not limit:
     st.info("Index is empty. Run the indexer to add photos.")
     st.stop()
 
-query = st.text_input("Search your photos...", key="search_query",
-                      placeholder="e.g. 'A dog' or 'San Diego sunsets'")
-st.caption("Suggested")
-dog, sunset, docs, _ = st.columns([1.2, 1.5, 1.2, 2])
-dog.button("🐶 Dog", on_click=set_query, args=("dog",))
-sunset.button("🌅 Sunsets", on_click=set_query, args=("sunset",))
-docs.button("📄 Docs", on_click=set_query, args=("document",))
-
-with st.expander("⚙️ Search Settings"):
+with st.sidebar:
+    st.subheader("Search settings")
     top_k = st.slider("Number of results to fetch", 1, limit, min(10, limit)) if limit > 1 else 1
 
-if query.strip():
+if not query.strip():
+    st.title("Your photo library")
+    st.caption("Search by describing what's in the picture.")
+    st.info("Enter a description in the sidebar to see matching photos.")
+elif error := query_error(query, engine.processor.tokenizer):
+    st.warning(error)
+else:
     with st.spinner("Searching..."):
-        results = engine.search(query, top_k)
-    best = results[0]
-    best_score = best["score"]
-    st.divider()
-    if best_score < 0.22:
-        st.info(f"😕 No exact matches found for '{query}'.")
-        st.caption(f"Closest guess (low confidence score: {best_score:.3f}):")
-        show_photo(best["image_path"], width=250)
+        results = gallery_search(engine, query, top_k)
+    st.title("Search results")
+    if not results:
+        st.info(f"No relevant images found for “{query}”.")
+    elif results[0]["score"] < CONFIDENT_SCORE:
+        st.info(f"Possible match for “{query}”. Try a more specific description.")
+        show_photo(results[0]["image_path"], width=320)
     else:
-        show_photo(best["image_path"], use_container_width=True)
-        st.caption(f"Top Match (Score: {best_score:.3f})")
-        columns = st.columns(3)
-        for i, result in enumerate(results[1:]):
-            if result["score"] >= max(0.22, best_score - 0.04):
+        best = results[0]
+        best_score = best["score"]
+        st.caption(f"Matches for “{query}”")
+        st.divider()
+        st.subheader("Best match")
+        show_photo(best["image_path"], width="stretch")
+        st.caption(f"Similarity score: {best_score:.3f}")
+
+        related = results[1:]
+        if related:
+            st.subheader("More like this")
+            columns = st.columns(3)
+            for i, result in enumerate(related):
                 with columns[i % 3]:
-                    show_photo(result["image_path"], use_container_width=True)
+                    show_photo(result["image_path"], width="stretch")
+                    st.caption(f"Similarity score: {result['score']:.3f}")

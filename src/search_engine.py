@@ -5,8 +5,12 @@ import numpy as np
 
 if __package__:
     from .clip_backend import INDEX_FILE, feature_vector, load_clip, read_index
+    from .gallery_search import gallery_search
+    from .query_validation import query_error
 else:  # Also support python src/search_engine.py
     from clip_backend import INDEX_FILE, feature_vector, load_clip, read_index
+    from gallery_search import gallery_search
+    from query_validation import query_error
 
 
 def detect_intent(query):
@@ -19,7 +23,7 @@ def detect_intent(query):
         (("meme", "drawing", "art", "sketch", "logo", "icon"), "a graphic or illustration of"),
         (("selfie", "face", "portrait"), "a close-up portrait of"),
     ):
-        if any(word in text for word in keywords):
+        if any(word in text.split() for word in keywords):
             return f"{prefix} {text}"
     return f"a high-quality photo of {text}"
 
@@ -41,9 +45,11 @@ class SemanticSearchEngine:
             output = self.model.get_text_features(**inputs)
             return feature_vector(output, self.model.text_projection)
 
-    def search(self, query, top_k=5, *, rewrite_prompt=True):
+    def search(self, query, top_k=5, *, rewrite_prompt=True, filter_matches=False):
+        if filter_matches:
+            return gallery_search(self, query, top_k, rewrite_prompt=rewrite_prompt)
         limit = max(0, min(top_k, len(self.image_paths)))
-        if not limit or not query.strip():
+        if not limit or query_error(query, self.processor.tokenizer):
             return []
         vector = self.generate_text_embedding(detect_intent(query) if rewrite_prompt else query)
         scores = self.image_embeddings @ vector
@@ -65,6 +71,10 @@ def main():
             query = input("Describe the photo: ").strip()
             if query.lower() == "exit":
                 break
+            error = query_error(query, engine.processor.tokenizer)
+            if error:
+                print(error)
+                continue
             for rank, result in enumerate(engine.search(query), 1):
                 print(f"{rank}. {Path(result['image_path']).name} | Similarity: {result['score']:.4f}")
     except (ValueError, OSError, RuntimeError) as exc:

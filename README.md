@@ -44,3 +44,26 @@ python -m src.search_engine
 ```
 
 Enter a description such as “an orange sunset.” Type `exit` to leave the CLI. Both clients default to the repository-root `image_embeddings.npz` and apply the same prompt rewriting. Streamlit filters the displayed results by confidence and refreshes its index on the next rerun after replacement. For isolated experiments, both the indexer and the terminal client accept `--index-file PATH`.
+
+## Test and benchmark
+
+Run the fixture tests from the repository root. They use a temporary gallery and a deterministic encoder.
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+With the model cached and an existing index, run the 18-query benchmark locally.
+
+```powershell
+$env:HF_HUB_OFFLINE = "1"
+python eval/run_benchmark.py
+```
+
+Read `eval/benchmark_report.md` for warmed latency, raw and rewritten scores, and a threshold sweep. Open `eval/review_sheet.html` locally and grade each ranked photo against the original query. In `eval/benchmark_results.json`, replace every `"relevant": null` with `true` or `false`. Then update the report without loading the gallery or model:
+
+```powershell
+python eval/run_benchmark.py --score-labels eval/benchmark_results.json
+```
+
+The JSON and HTML stay out of Git because they contain local paths and thumbnails. Back up and move a labeled JSON before rerunning retrieval.

@@ -4,7 +4,7 @@
 
 The MCA third-semester minor project aims to let people search their Android gallery by description while keeping photos, embeddings and queries on-device. The Python prototype uses CLIP image and text encoders, a local NumPy index, and a shared search backend for Streamlit and the terminal. The Android implementation is pending.
 
-**Verification scope.** Compilation and temporary-fixture checks passed for the index and ranking paths. The UI and CLI produced the same ordered results with a deterministic substitute for the text encoder and a Streamlit test adapter. Real-model inference, disconnected startup with cached weights, browser rendering and relevance on a representative gallery still need verification.
+**Verification scope.** Four repeatable fixture tests cover index creation, incremental changes, ranking parity through the Streamlit entry point, and failure recovery. The benchmark ran with offline flags and cached CLIP weights on a 5,000-photo index. Browser rendering, CUDA performance and manually graded relevance remain open.
 
 ## 2. Completed Features (Verified in Codebase)
 
@@ -19,18 +19,18 @@ The MCA third-semester minor project aims to let people search their Android gal
 ## 3. Audit of Current Gaps, Stubs & Technical Debt
 
 - Indexing hashes every file and encodes changed images individually. The archive lacks model and schema version metadata. Atomic replacement protects readers, but concurrent writers can supersede each other's updates.
-- Real-device and real-model measurements are outstanding. Intent rewriting uses substring matching, and the confidence thresholds have no labeled evaluation. Streamlit reloads the model along with the index when its timestamp changes.
-- `src/extract_dataset.py` targets a hardcoded Windows pickle path and writes to `data/photos`. The indexer's default gallery is `data/coco_val2017/val2017`. The extractor creates its output directory on import. There is no persistent regression suite.
+- On CPU, median search latency was 51.6 ms raw and 52.9 ms rewritten. Rewriting changed six of 18 top results. Both modes accepted all five expected no-match queries at the current floor. Manual grades are pending. See `eval/benchmark_report.md` for the sweep. Streamlit reloads the model along with the index when its timestamp changes.
+- `src/extract_dataset.py` targets a hardcoded Windows pickle path and writes to `data/photos`. The indexer's default gallery is `data/coco_val2017/val2017`. The extractor creates its output directory on import.
 - No Android scaffold, mobile model, Room schema or gallery integration exists yet.
 
 ## 4. Remaining Development Roadmap
 
 ### Part A — Python Prototype Polish
 
-1. Run a cold-cache setup and a network-disabled smoke test with actual cached weights. Check image/text projection and retrieval on CPU and available CUDA hardware, and exercise the Streamlit controls in a browser.
-2. Turn the temporary safety and ranking checks into a repeatable regression suite. Add concurrent-writer protection and persist model/schema identity before changing encoders.
-3. Label representative queries (portraits, documents, screenshots, sunsets and absent subjects). Measure Recall@K and false-positive rates with raw and rewritten prompts, then tune the confidence floor and drop-off.
-4. Benchmark gallery scans, batched encoding and search latency. Make the optional extractor's input and output configurable.
+1. Exercise image encoding and Streamlit controls on a real gallery and measure CUDA performance where available.
+2. Add concurrent-writer protection and persist model/schema identity before changing encoders.
+3. Grade the benchmark's top-five results, compare Precision@5, Hit@5 and graded OOD false positives, then evaluate threshold changes.
+4. Benchmark gallery scans and batched encoding. Make the optional extractor's input and output configurable.
 
 ### Part B — Native Android App Migration
 
@@ -49,5 +49,6 @@ All milestones below are pending.
 - [x] Protect the previous index on failed scans, encodes and replacement. Verify with temporary fixtures.
 - [x] Share one normalized scoring path and verify identical UI/CLI ordering on a small fixture.
 - [x] Document cache provisioning, offline flags, indexing and both search entry points.
-- [ ] Run an offline demo with actual model weights and evaluate labeled retrieval quality.
+- [x] Run repeatable fixture tests and benchmark raw and rewritten retrieval using cached weights.
+- [ ] Grade the contact sheet and evaluate labeled retrieval quality before adjusting thresholds.
 - [ ] Establish the mobile encoder baseline on a target Android device.
