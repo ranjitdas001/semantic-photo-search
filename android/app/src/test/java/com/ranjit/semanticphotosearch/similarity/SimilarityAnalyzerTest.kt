@@ -145,6 +145,9 @@ class SimilarityAnalyzerTest {
         val tab = SimilarTabState(app, dao, this, saved) { refreshed.complete(Unit) }
         tab.scan(listOf(a, b, c))
         withTimeout(10000) { while (tab.state is ScanState.Scanning) delay(10) }
+        assertEquals(SimilarityTier.COMPRESSED, tab.tier)
+        assertTrue(tab.selectedIds.isEmpty())
+        tab.selectSuggested(true)
         assertEquals(setOf(2L, 3L), tab.selectedIds)
         tab.toggle(3L)
         saved["pendingTrash"] = longArrayOf(2L)

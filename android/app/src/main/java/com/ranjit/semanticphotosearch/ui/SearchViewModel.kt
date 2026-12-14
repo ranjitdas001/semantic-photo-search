@@ -16,7 +16,7 @@ import com.ranjit.semanticphotosearch.worker.IndexScheduler
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-class SearchViewModel(private val app: Application, savedState: SavedStateHandle) : AndroidViewModel(app) {
+class SearchViewModel(private val app: Application, private val savedState: SavedStateHandle) : AndroidViewModel(app) {
     private val encoder = ClipEncoderManager(app)
     private val visibleIds = MutableStateFlow<Set<Long>>(emptySet())
     private val dao = AppDatabase.getInstance(app).photoEmbeddingDao()
@@ -36,7 +36,34 @@ class SearchViewModel(private val app: Application, savedState: SavedStateHandle
         private set
     internal var sections by mutableStateOf<List<DateSection>>(emptyList())
         private set
-    private var byId: Map<Long, GalleryMediaItem> = emptyMap()
+    private var byId by mutableStateOf<Map<Long, GalleryMediaItem>>(emptyMap())
+    private val selection = PhotoSelection()
+    val selectedPhotoIds get() = selection.ids
+    val selectedPhotos get() = selectedPhotoIds.mapNotNull { byId[it] }
+
+    fun enterSelection(mediaId: Long) {
+        if (mediaId in byId) selection.enter(mediaId)
+    }
+
+    fun togglePhotoSelection(mediaId: Long) {
+        if (mediaId in byId) selection.toggle(mediaId)
+    }
+
+    fun clearPhotoSelection() = selection.clear()
+
+    fun rememberTrashRequest(ids: LongArray) { savedState["photosPendingTrash"] = ids }
+
+    fun finishPhotoTrash(approved: Boolean) {
+        val pending = savedState.remove<LongArray>("photosPendingTrash") ?: return
+        if (approved) onPhotosTrashed(pending.toSet())
+    }
+
+    fun onPhotosTrashed(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        clearPhotoSelection()
+        // Share the same cache pruning, chunked Room deletes and gallery refresh as Similar.
+        cleanup.applyTrash(ids)
+    }
     private var scanned by mutableStateOf(false)
     val galleryCount: Int? get() = if (scanned) galleryItems.size else null
     var showScores by mutableStateOf(false)
@@ -82,16 +109,32 @@ class SearchViewModel(private val app: Application, savedState: SavedStateHandle
                     val photos = MediaStoreScanner.scanAll(app)
                     Triple(photos, photos.associateBy { it.mediaId }, dateSections(photos) { it.dateModified })
                 }
-                if (galleryItems != items) {
-                    // Clear any stale source, preview or ranked result after a permission or library change.
-                    edit("")
+                val changed = galleryItems != items
+                val source = similarSource
+                val repeatText = textOutcome != null || (searching && source == null)
+                if (changed) {
+                    searchJob?.cancel()
+                    previewIndex = null
+                    selection.retain(lookup.keys)
                     galleryItems = items
-                    cleanup.galleryChanged(lookup)
                     byId = lookup
                     visibleIds.value = lookup.keys
                 }
                 sections = groups
                 scanned = true
+                if (changed || cleanup.state == ScanState.Idle) cleanup.galleryChanged(lookup)
+                if (changed && (source != null || repeatText)) {
+                    val remaining = source?.let { lookup[it.mediaId] }
+                    clearPhotoSelection()
+                    if (remaining != null) {
+                        similarSource = remaining
+                        similarOutcome = null
+                        textOutcome = textOutcome?.let { previous ->
+                            previous.copy(results = previous.results.filter { it.mediaId in lookup })
+                        }
+                        runSearch { repository.findSimilar(remaining.mediaId) }
+                    } else if (repeatText) submit(query) else edit("")
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -103,7 +146,7 @@ class SearchViewModel(private val app: Application, savedState: SavedStateHandle
     }
 
     private fun resetGallery() {
-        cleanup.cancel()
+        cleanup.reset()
         edit("")
         galleryItems = emptyList()
         sections = emptyList()
@@ -130,6 +173,7 @@ class SearchViewModel(private val app: Application, savedState: SavedStateHandle
     }
 
     fun clearSimilar() {
+        clearPhotoSelection()
         searchJob?.cancel()
         searching = false
         previewIndex = null

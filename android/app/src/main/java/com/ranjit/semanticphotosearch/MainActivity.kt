@@ -89,6 +89,10 @@ private fun ModelDiagnostics(indexing: Boolean) {
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
+            Text("Offline · On this device", Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.labelMedium)
+        }
         Text("CLIP ViT-B/32  ·  ExecuTorch 1.6.0", color = MaterialTheme.colorScheme.primary)
         if (sizes.isEmpty()) {
             LinearProgressIndicator(Modifier.fillMaxWidth())

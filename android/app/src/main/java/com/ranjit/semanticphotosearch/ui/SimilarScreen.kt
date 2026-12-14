@@ -10,6 +10,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -17,7 +19,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import coil.compose.AsyncImage
 import com.ranjit.semanticphotosearch.media.GalleryMediaItem
 import com.ranjit.semanticphotosearch.media.MediaTrashHelper
@@ -40,7 +44,9 @@ internal fun SimilarScreen(
     modifier: Modifier,
     vm: SearchViewModel,
     indexed: Int?,
+    skipped: Int,
     indexing: Boolean,
+    diagnostics: () -> Unit,
     requestTrash: () -> Unit,
     findSimilar: (GalleryMediaItem) -> Unit,
 ) {
@@ -48,32 +54,40 @@ internal fun SimilarScreen(
     val state = tab.state
     val report = tab.report
     val selected = tab.selectedIds
+    val categoryName = when (tab.tier) {
+        SimilarityTier.EXACT -> if (selected.size == 1) "Exact copy" else "Exact copies"
+        SimilarityTier.COMPRESSED -> if (selected.size == 1) "Compressed copy" else "Compressed copies"
+        SimilarityTier.BURST_SIMILAR -> if (selected.size == 1) "Burst photo" else "Burst photos"
+    }
     val scanning = state is ScanState.Scanning
     val ready = vm.galleryCount != null
     var preview by remember(report) { mutableStateOf<Pair<SimilarityGroup, Int>?>(null) }
-    var confirming by remember(report) { mutableStateOf(false) }
+    var confirming by remember(report, tab.tier) { mutableStateOf(false) }
 
     Column(modifier) {
         LazyColumn(
-            Modifier.weight(1f), contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(key = "summary") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Similar", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                        Text("Clean up", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                         if (scanning) OutlinedButton(onClick = tab::cancel) { Text("Cancel") }
                         else Button(
-                            onClick = { tab.scan(vm.galleryItems) },
+                            onClick = { tab.scan(vm.galleryItems, indexed ?: 0) },
                             enabled = ready && !tab.processing && vm.galleryItems.isNotEmpty(),
-                        ) { Text("Scan for Similar") }
+                        ) { Text("Scan") }
+                        IconButton(onClick = diagnostics) {
+                            Icon(Icons.Default.Info, "Model & Diagnostics")
+                        }
                     }
                     if (!ready) {
                         if (vm.scanFailed) TextButton(onClick = vm::refreshGallery) { Text("Re-scan Gallery") }
                         else LinearProgressIndicator(Modifier.fillMaxWidth())
                     } else if (vm.galleryItems.isEmpty()) {
                         Text("No accessible photos. Check your gallery permissions.")
-                    } else if (indexed != null && indexed < vm.galleryItems.size) {
+                    } else if (indexed != null && !indexComplete(indexed, skipped, vm.galleryItems.size)) {
                         Text("$indexed of ${vm.galleryItems.size} indexed. Exact checks cover all visible photos. " +
                             "Finish indexing for the other two checks.", style = MaterialTheme.typography.bodySmall)
                     }
@@ -112,7 +126,7 @@ internal fun SimilarScreen(
                             onClick = { confirming = true },
                             enabled = !tab.processing && !indexing,
                             modifier = Modifier.weight(1f),
-                        ) { Text("Move ${selected.size} photos to Trash (${storage(bytes)})") }
+                        ) { Text("Move ${selected.size} $categoryName to Trash (${storage(bytes)})") }
                         TextButton(onClick = { tab.selectSuggested(false) }, enabled = !tab.processing) { Text("Clear") }
                     }
                 }
@@ -120,17 +134,14 @@ internal fun SimilarScreen(
             if (confirming) {
                 AlertDialog(
                     onDismissRequest = { confirming = false },
-                    title = { Text("Review all categories") },
+                    title = { Text("Move ${selected.size} $categoryName to Trash?") },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (tier in SimilarityTier.entries) {
-                                val count = report.groupsFor(tier).sumOf { g -> g.items.count { it.mediaId in selected } }
-                                Text("${tier.label} · $count selected")
-                            }
                             if (selected.any { it in report.keepIds }) {
                                 Text("Your selection includes a Best photo.", color = MaterialTheme.colorScheme.error)
                             }
-                            Text("Resized photos and bursts can include different moments. Check each group before confirming with Android.")
+                            Text(if (tab.tier == SimilarityTier.EXACT) "Only the checked exact copies will move."
+                                else "Similar photos may show different moments. Review the selected photos before confirming with Android.")
                         }
                     },
                     confirmButton = {
@@ -156,39 +167,53 @@ internal fun SimilarScreen(
 
 @Composable
 private fun ScanGuide() {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("Review your photos offline", style = MaterialTheme.typography.titleMedium)
-            Text("Exact copies share the same file contents.")
-            Text("Compressed copies look alike after resizing.")
-            Text("Bursts show similar scenes or moments close together.")
-            Text("The first scan also checks older thumbnails. You can cancel and reuse saved hashes later.",
-                style = MaterialTheme.typography.bodySmall)
-        }
-    }
+    Text("Find identical files, resized copies and bursts on this device.",
+        style = MaterialTheme.typography.bodyLarge)
+    Text("Only exact copies are preselected. Review each category before moving photos to Trash.",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
 private fun Summary(report: SimilarityReport, tab: SimilarTabState) {
     val any = tab.selectedIds.isNotEmpty()
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("${storage(report.totalReclaimableBytes)} reclaimable", style = MaterialTheme.typography.titleLarge)
-            Text("${report.groups.size} groups · ${report.scannedPhotos} photos · %.1f s".format(report.durationMs / 1000f))
+    val saved = tab.savedAtEpochMs ?: return
+    val age by produceState(0L, saved) {
+        while (true) {
+            value = (System.currentTimeMillis() - saved).coerceAtLeast(0L) / 60_000
+            delay(60_000)
         }
     }
-    if (report.groups.isNotEmpty()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Review all three categories", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+    val elapsed = when {
+        age == 0L -> "just now"
+        age < 60 -> "${age}m ago"
+        age < 1440 -> "${age / 60}h ago"
+        else -> "${age / 1440}d ago"
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("${storage(report.totalReclaimableBytes)} reclaimable · ${report.groups.size} groups",
+                style = MaterialTheme.typography.labelLarge)
+            Text("Scanned $elapsed" + if (tab.libraryChanged) " · Library changed · Scan to update" else "",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (report.groupsFor(tab.tier).isNotEmpty()) {
             TextButton(onClick = { tab.selectSuggested(!any) }, enabled = !tab.processing) {
-                Text(if (any) "Deselect all" else "Select suggested")
+                Text(if (any) "Clear" else "Select suggested", style = MaterialTheme.typography.labelMedium)
             }
         }
     }
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(SimilarityTier.entries.toList()) { tier ->
-            FilterChip(selected = tier == tab.tier, onClick = { tab.tier = tier },
-                label = { Text("${tier.label} (${report.groupsFor(tier).size})") })
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        val tiers = SimilarityTier.entries
+        tiers.forEachIndexed { index, tier ->
+            SegmentedButton(
+                selected = tier == tab.tier, onClick = { tab.tier = tier },
+                enabled = !tab.processing,
+                shape = SegmentedButtonDefaults.itemShape(index, tiers.size),
+                icon = {},
+            ) {
+                Text("${tier.label} (${report.groupsFor(tier).size})", style = MaterialTheme.typography.labelSmall,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
         }
     }
 }
@@ -220,8 +245,15 @@ private fun GroupCard(
                                 RoundedCornerShape(bottomStart = 14.dp)),
                             colors = CheckboxDefaults.colors(uncheckedColor = Color.White))
                     }
-                    val size = if (photo.width > 0 && photo.height > 0) "${photo.width}×${photo.height} · " else ""
-                    Text(size + storage(photo.fileSize), style = MaterialTheme.typography.labelSmall)
+                    val dimensions = if (photo.width > 0 && photo.height > 0)
+                        "${photo.width}×${photo.height}" else "Unknown size"
+                    Column {
+                        Text(dimensions, style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(storage(photo.fileSize), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }

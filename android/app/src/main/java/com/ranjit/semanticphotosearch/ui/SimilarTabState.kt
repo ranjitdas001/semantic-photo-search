@@ -11,6 +11,9 @@ import com.ranjit.semanticphotosearch.media.MediaTrashHelper
 import com.ranjit.semanticphotosearch.similarity.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal sealed interface ScanState {
     data object Idle : ScanState
@@ -28,6 +31,13 @@ internal class SimilarTabState(
     private val refresh: () -> Unit,
 ) {
     private val analyzer = SimilarityAnalyzer(dao, app.contentResolver)
+    private val cache = SimilarityReportCache(app)
+    private val cacheLock = Mutex()
+    private var restoreJob: Job? = null
+    private var cached by mutableStateOf<CachedReport?>(null)
+    val savedAtEpochMs get() = cached?.savedAtEpochMs
+    var libraryChanged by mutableStateOf(false)
+        private set
     private var scanJob: Job? = null
     private var pending: LongArray?
         get() = saved["pendingTrash"]
@@ -37,8 +47,14 @@ internal class SimilarTabState(
         private set
     val report get() = (state as? ScanState.Ready)?.report
     var tier by mutableStateOf(SimilarityTier.EXACT)
-    var selectedIds by mutableStateOf<Set<Long>>(emptySet())
+    var selectedByTier by mutableStateOf<Map<SimilarityTier, Set<Long>>>(emptyMap())
         private set
+    val selectedIds get() = selectedByTier[tier].orEmpty()
+
+    private fun select(ids: Set<Long>) {
+        selectedByTier = selectedByTier + (tier to ids)
+    }
+
     var processing by mutableStateOf(pending != null)
         private set
     var notice by mutableStateOf<String?>(null)
@@ -46,33 +62,78 @@ internal class SimilarTabState(
 
     fun cancel() {
         scanJob?.cancel()
-        state = ScanState.Idle
-        selectedIds = emptySet()
+        state = cached?.let { ScanState.Ready(it.report) } ?: ScanState.Idle
         notice = null
+    }
+
+    fun reset() {
+        restoreJob?.cancel()
+        cached = null
+        selectedByTier = emptyMap()
+        cancel()
+    }
+
+    private fun present(entry: CachedReport, fresh: Boolean) {
+        val result = entry.report
+        cached = entry
+        state = ScanState.Ready(result)
+        if (fresh) {
+            tier = result.groups.firstOrNull()?.tier ?: SimilarityTier.EXACT
+            selectedByTier = mapOf(SimilarityTier.EXACT to result.suggestionsFor(SimilarityTier.EXACT))
+        } else {
+            selectedByTier = selectedByTier.mapValues { (category, ids) ->
+                val available = result.idsFor(category)
+                val retained = ids.intersect(available)
+                // If a group shrank, never retain an old selection covering every survivor.
+                val unsafe = result.groupsFor(category).filter { g -> g.items.all { it.mediaId in retained } }
+                retained - unsafe.map { it.items.first().mediaId }.toSet()
+            }
+        }
+    }
+
+    private fun persist(entry: CachedReport) {
+        scope.launch {
+            try {
+                cacheLock.withLock { withContext(Dispatchers.IO) { cache.save(entry) } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                notice = "Couldn’t save the scan. Check available storage."
+            }
+        }
     }
 
     fun galleryChanged(photos: Map<Long, GalleryMediaItem>) {
         if (state is ScanState.Scanning) cancel()
-        val result = report ?: return
-        val removed = result.photos.keys.filterTo(hashSetOf()) { id ->
-            val photo = photos[id]
-            val old = result.photos.getValue(id)
-            photo == null || photo.dateModified != old.dateModified || photo.fileSize != old.fileSize ||
-                photo.contentUri.toString() != old.contentUri
+        restoreJob?.cancel()
+        val previous = cached
+        fun visible(entry: CachedReport): CachedReport {
+            val invalid = entry.report.photos.filter { (id, old) ->
+                val photo = photos[id]
+                photo == null || photo.dateModified != old.dateModified || photo.fileSize != old.fileSize ||
+                    photo.contentUri.toString() != old.contentUri
+            }.keys
+            return entry.copy(report = entry.report.without(invalid))
         }
-        prune(removed)
+        if (previous != null) {
+            val pruned = visible(previous)
+            libraryChanged = photos.size != previous.galleryCount || pruned.report !== previous.report || libraryChanged
+            present(pruned, fresh = false)
+            if (pruned.report !== previous.report) persist(pruned)
+            return
+        }
+        restoreJob = scope.launch {
+            val entry = cacheLock.withLock { withContext(Dispatchers.IO) { cache.load() } } ?: return@launch
+            val pruned = withContext(Dispatchers.Default) { visible(entry) }
+            libraryChanged = photos.size != entry.galleryCount || pruned.report !== entry.report
+            present(pruned, fresh = true)
+            if (pruned.report !== entry.report) persist(pruned)
+        }
     }
 
-    private fun prune(ids: Set<Long>) {
-        val previous = report ?: return
-        val remaining = previous.without(ids.intersect(previous.photos.keys))
-        state = ScanState.Ready(remaining)
-        selectedIds = selectedIds.intersect(remaining.photos.keys)
-        if (remaining.groupsFor(tier).isEmpty()) remaining.groups.firstOrNull()?.let { tier = it.tier }
-    }
-
-    fun scan(photos: List<GalleryMediaItem>) {
+    fun scan(photos: List<GalleryMediaItem>, indexedCount: Int = photos.size) {
         if (processing) return
+        restoreJob?.cancel()
         cancel()
         state = ScanState.Scanning(SimilarityScanProgress("Reading index", 0, photos.size))
         scanJob = scope.launch {
@@ -84,9 +145,10 @@ internal class SimilarTabState(
                 val result = analyzer.analyze(photos) { updates.trySend(it) }
                 collector.cancelAndJoin()
                 ensureActive()
-                tier = result.groups.firstOrNull()?.tier ?: SimilarityTier.EXACT
-                selectedIds = result.suggestedIds
-                state = ScanState.Ready(result)
+                val entry = CachedReport(result, System.currentTimeMillis(), photos.size, indexedCount)
+                libraryChanged = false
+                present(entry, fresh = true)
+                persist(entry)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -100,21 +162,21 @@ internal class SimilarTabState(
 
     fun selectSuggested(select: Boolean) {
         if (processing) return
-        selectedIds = if (select) report?.suggestedIds.orEmpty() else emptySet()
+        select(if (select) report?.suggestionsFor(tier).orEmpty() else emptySet())
         notice = null
     }
 
     fun toggle(id: Long) {
         if (processing) return
         val result = report ?: return
-        if (id !in result.photos) return
+        if (id !in result.idsFor(tier)) return
         val next = if (id in selectedIds) selectedIds - id else selectedIds + id
         if (result.groups.any { group -> group.items.all { it.mediaId in next } }) {
             notice = "Keep at least one photo in each group. Uncheck another photo first."
             return
         }
         notice = null
-        selectedIds = next
+        select(next)
     }
 
     fun requestTrash(launch: (IntentSenderRequest) -> Unit) {
@@ -124,24 +186,27 @@ internal class SimilarTabState(
             notice = MediaTrashHelper.MANUAL
             return
         }
-        val ids = selectedIds.toLongArray()
+        val category = tier
+        val ids = selectedIds.intersect(result.idsFor(category)).toLongArray()
+        if (ids.isEmpty()) return
         processing = true
         scope.launch {
             try {
                 // Confirm the selected files AND their retained counterparts still match the review.
                 val fresh = withContext(Dispatchers.IO) { MediaStoreScanner.scanAll(app).associateBy { it.mediaId } }
-                val changed = result.photos.any { (id, item) ->
-                    val current = fresh[id]
+                val changed = result.groupsFor(category).flatMap { it.items }.any { item ->
+                    val current = fresh[item.mediaId]
                     current == null || current.contentUri.toString() != item.contentUri ||
                         item.fileSize != current.fileSize || item.dateModified != current.dateModified
                 }
-                if (changed || result !== report) {
+                if (changed || result !== report || category != tier) {
                     processing = false
                     notice = "Your gallery changed. Review the photos again before cleanup."
                     refresh()
                     return@launch
                 }
                 val request = MediaTrashHelper.request(app.contentResolver, ids.map { fresh.getValue(it).contentUri })
+                saved["pendingTier"] = category.name
                 pending = ids
                 launch(request)
             } catch (cancelled: CancellationException) {
@@ -162,10 +227,30 @@ internal class SimilarTabState(
             notice = "Trash request cancelled."
             return
         }
-        prune(ids.toSet())
-        selectedIds = emptySet()
+        val category = saved.get<String>("pendingTier")?.let { SimilarityTier.valueOf(it) } ?: tier
+        selectedByTier = selectedByTier - category
+        applyTrash(ids.toSet())
+    }
+
+    fun applyTrash(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        processing = true
+        restoreJob?.cancel()
+        cancel()
         scope.launch {
             try {
+                val entry = cached ?: cacheLock.withLock { withContext(Dispatchers.IO) { cache.load() } }
+                if (entry != null) {
+                    // Exact checks and Photos can include files that never had a Room row.
+                    val removedIndexed = dao.observeIds().first().count { it in ids }
+                    val updated = entry.copy(
+                        report = entry.report.without(ids.intersect(entry.report.photos.keys)),
+                        galleryCount = (entry.galleryCount - ids.size).coerceAtLeast(0),
+                        indexedCount = (entry.indexedCount - removedIndexed).coerceAtLeast(0),
+                    )
+                    if (cached != null) present(updated, fresh = false)
+                    persist(updated)
+                }
                 for (batch in ids.toList().chunked(500)) dao.deleteByIds(batch)
                 notice = "Moved ${ids.size} photos to Trash."
             } catch (cancelled: CancellationException) {
