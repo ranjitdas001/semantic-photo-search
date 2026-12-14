@@ -1,6 +1,6 @@
 {
   "model": "openai/clip-vit-base-patch32",
-  "precision": "fp32",
+  "precision": "8da8w",
   "image": "sample_parity.jpg",
   "image_embedding": [
     -0.004540804773569107,
@@ -2589,10 +2589,10 @@
     ]
   ],
   "runtime_embedding_cosines": [
-    1.0,
-    1.000000238418579,
-    1.0,
-    0.9999997615814209
+    0.993537187576294,
+    0.9996943473815918,
+    0.9995466470718384,
+    0.9997119903564453
   ],
-  "max_pairwise_error": 2.384185791015625e-07
+  "max_pairwise_error": 0.005778908729553223
 }

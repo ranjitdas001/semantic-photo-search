@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.ranjit.semanticphotosearch.parityTolerance
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -19,6 +20,7 @@ class ClipParityInstrumentedTest {
         val fixture = app.assets.open("parity_fixture.json").bufferedReader().use {
             JSONObject(it.readText())
         }
+        val tolerance = parityTolerance(fixture.getString("precision"))
         val queries = fixture.getJSONArray("queries")
         val bitmap = app.assets.open(fixture.getString("image")).use {
             checkNotNull(BitmapFactory.decodeStream(it))
@@ -35,6 +37,7 @@ class ClipParityInstrumentedTest {
                 val expected = item.getDouble("image_cosine").toFloat()
                 val actual = cosineSimilarity(image, text)
                 Log.i("ClipParity", "$prompt cosine=$actual reference=$expected")
+                assertEquals(prompt, expected, actual, tolerance)
                 vectors.add(text)
             }
             val matrix = fixture.getJSONArray("expected_pairwise_cosines")
@@ -47,7 +50,7 @@ class ClipParityInstrumentedTest {
                     val expected = matrix.getJSONArray(i).getDouble(j).toFloat()
                     val actual = cosineSimilarity(vector, vectors[j])
                     maxError = maxOf(maxError, abs(actual - expected))
-                    assertEquals("Pair ($i, $j)", expected, actual, 0.01f)
+                    assertEquals("Pair ($i, $j)", expected, actual, tolerance)
                 }
             }
             Log.i("ClipParity", "Maximum pairwise cosine error=$maxError")

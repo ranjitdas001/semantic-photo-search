@@ -3,7 +3,7 @@ package com.ranjit.semanticphotosearch.data.db
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
-const val MODEL_VERSION = "clip-vit-base-patch32-v1"
+const val MODEL_VERSION = "clip-vit-base-patch32-8da8w-v1"
 
 @Entity(tableName = "photo_embeddings")
 data class PhotoEmbeddingEntity(

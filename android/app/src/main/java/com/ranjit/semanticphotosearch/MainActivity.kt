@@ -8,9 +8,11 @@ import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.*
@@ -23,9 +25,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -78,8 +82,27 @@ class MainActivity : ComponentActivity() {
                 else -> lightColorScheme(primary = Color(0xFF006B60), surface = Color.White)
             }
             MaterialTheme(colorScheme = colors) {
-                SearchScreen { indexing -> DiagnosticsSection(indexing) }
+                SearchScreen(
+                    optionsHeader = { VisoraOptionsHeader() },
+                    diagnostics = { indexing -> DiagnosticsSection(indexing) },
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun VisoraOptionsHeader() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Image(
+            painter = painterResource(R.drawable.ic_visora_mark),
+            contentDescription = null,
+            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
+        )
+        Column {
+            Text("Visora", style = MaterialTheme.typography.titleLarge)
+            Text("Offline · On this device", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -176,8 +199,16 @@ private fun ParitySelfTest(available: Boolean) {
     result?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
 }
 
+internal fun parityTolerance(precision: String): Float = when (precision) {
+    "8da8w" -> 0.05f
+    "fp32" -> 0.01f
+    else -> error("Unknown CLIP precision: $precision")
+}
+
 private fun runParity(app: Context): String {
     val fixture = app.assets.open("parity_fixture.json").bufferedReader().use { JSONObject(it.readText()) }
+    val precision = fixture.getString("precision")
+    val tolerance = parityTolerance(precision)
     val queries = fixture.getJSONArray("queries")
     val dog = (0 until queries.length()).map { queries.getJSONObject(it) }
         .first { it.getString("query") == "a dog" }
@@ -199,9 +230,9 @@ private fun runParity(app: Context): String {
         val text = manager.encodeText("a dog")
         val textMs = SystemClock.elapsedRealtime() - textStart
         val score = cosineSimilarity(image, text)
-        val status = if (abs(score - expected) <= 0.01f) "Passed" else "Outside tolerance"
-        return "$status · “a dog”\n" +
-            "Cosine %.5f · Expected %.5f (±0.01)\n".format(score, expected) +
+        val status = if (abs(score - expected) <= tolerance) "Passed" else "Outside tolerance"
+        return "$status · $precision · “a dog”\n" +
+            "Cosine %.5f · Expected %.5f (±$tolerance)\n".format(score, expected) +
             "Warm inference including preprocessing\nImage $imageMs ms · Text $textMs ms"
     } finally {
         bitmap.recycle()

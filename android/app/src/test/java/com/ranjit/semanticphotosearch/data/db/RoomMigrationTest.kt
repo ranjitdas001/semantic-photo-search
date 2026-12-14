@@ -17,6 +17,7 @@ class RoomMigrationTest {
         val context = RuntimeEnvironment.getApplication()
         val name = "migration-test.db"
         val uri = "content://media/external/images/media/42"
+        val fp32Version = "clip-vit-base-patch32-v1"
         val bytes = ByteArray(2048) { (it % 113).toByte() }
         context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { v1 ->
             v1.execSQL("""CREATE TABLE photo_embeddings (
@@ -24,14 +25,15 @@ class RoomMigrationTest {
                 dateModified INTEGER NOT NULL, fileSize INTEGER NOT NULL,
                 embedding BLOB NOT NULL, modelVersion TEXT NOT NULL)""")
             v1.execSQL("INSERT INTO photo_embeddings VALUES (42, ?, 100, 123, ?, ?)",
-                arrayOf(uri, bytes, "clip-vit-base-patch32-v1"))
+                arrayOf(uri, bytes, fp32Version))
             v1.version = 1
         }
         val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
             .addMigrations(AppDatabase.MIGRATION_1_2).build()
         try {
             val dao = db.photoEmbeddingDao()
-            val original = PhotoEmbeddingEntity(42, uri, 100, 123, bytes)
+            val original = PhotoEmbeddingEntity(42, uri, 100, 123, bytes, modelVersion = fp32Version)
+            assertNotEquals(MODEL_VERSION, original.modelVersion)
             assertEquals(original, dao.getForScan(listOf(42L)).single())
             val updated = original.copy(dHash = Long.MIN_VALUE, sha256 = "a".repeat(64))
             dao.saveHashes(listOf(updated))

@@ -1,5 +1,5 @@
 <resources>
-    <color name="visora_window">#F7FAF9</color>
+    <color name="visora_window">#122926</color>
 
     <style name="Theme.Visora" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/visora_window</item>
@@ -9,9 +9,9 @@
 
     <style name="Theme.Visora.Splash" parent="Theme.SplashScreen.IconBackground">
         <item name="windowSplashScreenBackground">@color/visora_window</item>
-        <item name="windowSplashScreenIconBackgroundColor">#0E2422</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/visora_window</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
         <item name="postSplashScreenTheme">@style/Theme.Visora</item>
-        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

@@ -19,6 +19,7 @@ android {
     defaultConfig {
         applicationId = "com.ranjit.semanticphotosearch"
         minSdk = 26
+        ndk { abiFilters += "arm64-v8a" }
         targetSdk = 35
         versionCode = 2
         versionName = "1.0"
@@ -28,6 +29,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

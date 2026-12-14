@@ -37,7 +37,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -45,7 +44,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.work.WorkInfo
 import coil.compose.AsyncImage
-import com.ranjit.semanticphotosearch.R
 import com.ranjit.semanticphotosearch.media.GalleryMediaItem
 import com.ranjit.semanticphotosearch.media.MediaPermissionGate
 import com.ranjit.semanticphotosearch.media.PhotoAccess
@@ -62,6 +60,7 @@ internal fun OptionsButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 @Composable
 fun SearchScreen(
     vm: SearchViewModel = viewModel(),
+    optionsHeader: @Composable () -> Unit,
     diagnostics: @Composable (Boolean) -> Unit,
 ) {
     var similarTab by rememberSaveable { mutableStateOf(false) }
@@ -130,15 +129,7 @@ fun SearchScreen(
                 Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Image(painterResource(R.drawable.ic_visora_mark), contentDescription = null,
-                        modifier = Modifier.size(40.dp))
-                    Column {
-                        Text("Visora", style = MaterialTheme.typography.titleLarge)
-                        Text("Offline · On this device", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
+                optionsHeader()
                 if (vm.access != PhotoAccess.DENIED) {
                     Text("${indexed ?: "…"} / ${vm.galleryCount ?: "…"} photos indexed")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
