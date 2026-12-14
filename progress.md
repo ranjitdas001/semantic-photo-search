@@ -1,8 +1,8 @@
-# Semantic Photo Search — progress audit
+# Visora v1.0 — Semantic Photo Search progress audit
 
 ## 1. Project Goal, Overview & Current Status
 
-This MCA third-semester minor project lets people find gallery photos by description while keeping indexing and search on the phone. The Python prototype uses CLIP, NumPy, Streamlit and a terminal client. The native Android debug app connects MediaStore, ExecuTorch, Room and a Compose gallery. Core offline search works on the Moto G62 5G. Retrieval quality and device performance still need measurement.
+This MCA third-semester minor project lets people find gallery photos by description while keeping indexing and search on the phone. The Python prototype uses CLIP, NumPy, Streamlit and a terminal client. Visora v1.0 connects MediaStore, ExecuTorch, Room and a Compose gallery. Core offline search works on the Moto G62 5G. Retrieval quality and device performance still need measurement.
 
 ## 2. Completed Features (Verified in Codebase)
 
@@ -23,22 +23,26 @@ Paths below are relative to `android/app/src/main/java/com/ranjit/semanticphotos
 
 | Milestone | Implementation |
 | --- | --- |
-| Native inference | Kotlin, Compose and the local ExecuTorch 1.6.0 AAR. `ml/` handles image preprocessing, byte-level BPE and independent image/text modules. Model & Diagnostics checks assets and runs the sample cosine comparison. |
+| Visora v1.0 | Version code 2 retains `com.ranjit.semanticphotosearch` and Room v2. The launcher includes adaptive, round and monochrome icon layers. A light/dark AndroidX splash hands off to the Compose gallery. |
+| Release packaging | R8 optimization is enabled with explicit keep rules for ExecuTorch, JNI, SoLoader, WorkManager’s gallery worker and Room. Distribution requires release signing. |
+| Native inference | Kotlin, Compose and the local ExecuTorch 1.6.0 AAR. `ml/` handles image preprocessing, byte-level BPE and independent image/text modules. Options → Diagnostics checks assets and runs the sample cosine comparison. |
 | Gallery access | `media/` handles full, selected and denied access, content URIs and sampled software decoding. Search rechecks visible IDs on resume and re-scan. |
 | Local storage | `data/db/` stores 512 float32 values per image (2,048 bytes), MediaStore identity, modification time, size and model version. Incremental sync compares metadata and reconciles deletions. |
 | Background indexing | `worker/` checkpoints up to 16 encodings per batch. Unique WorkManager jobs support foreground `dataSync`, cancellation, linear backoff and foreground recovery for queued work. |
 | Search | `search/` validates input locally, serializes text inference, and ranks accessible rows in a contiguous in-memory snapshot updated by Room. The default limit is 24. Raw prompts are the default. |
-| Photos | The chronological three-column grid uses one search pill, contextual chips and an info button for diagnostics. Long-press selects photos for Share or Android Trash in all grids. The swipeable viewer retains zoom, metadata and **Find Similar** (cosine ≥ 0.75, limit 24). |
+| Photos | The chronological three-column grid uses one search pill, contextual chips and a three-dot Options menu. Long-press selects photos for Share or Android Trash in all grids. The swipeable viewer retains zoom, metadata and **Find Similar** (cosine ≥ 0.75, limit 24). |
 | Room v2 | `AppDatabase.MIGRATION_1_2` adds nullable dHash and SHA-256 columns with ALTER TABLE. Existing vector bytes and model version are preserved. The worker hashes new photos at decode time. Scans backfill old rows in batches. |
 | Similar | Size plus SHA-256 identifies exact files. dHash distance ≤ 6 suggests resized copies. Parallel CLIP comparisons use cosine ≥ 0.93 or ≥ 0.89 within 300 seconds. Each visual group compares directly with its best-quality representative. |
-| Cleanup | **Similar → Clean up** shows a compact scan summary and independent Exact, Compressed and Bursts selections. Only exact extras start selected. Android 11+ confirms Trash for the open category. Approval prunes the index, results and report. Android 8–10 require manual cleanup. |
+| Cleanup | **Similar → Clean up** shows a compact scan summary and independent Exact, Compressed and Bursts selections. Only exact extras start selected. Android 11+ confirms Trash for the open category. Approval prunes the index, results and report. Restore within 30 days from Google Photos or Files → Trash. Android 8–10 require manual cleanup. |
 | Report cache | Android JSON and atomic replacement preserve the last scan, timestamp and counts in app-private storage. Restore filters inaccessible photos, recalculates storage and flags library changes. Room stays at v2. Both tabs count skipped files from successful indexing runs. |
 
 **Ranking rules.** Scores below 0.22 are rejected. A single-concept best score from 0.22 to below 0.25 yields one possible match. Otherwise keep scores at least `max(0.22, best - 0.04)`. For recognized two-part scenes, both cues must score at least 0.22 on the same photo and the best surviving full-query score must reach 0.25.
 
 **Evidence.** The [Python benchmark](eval/benchmark_report.md) reports 89.2% raw versus 87.7% rewritten Precision@5 across 13 in-domain queries. Both achieved 100% Hit@5. The five additional queries all had relevant images after the gallery changed. Android JVM tests cover assets, tokenization, sampling, serialization, incremental changes, scheduler configuration, search ranking, selection changes and filtering with synthetic vectors.
 
-**Verification scope.** All 39 JVM tests passed and Gradle built the Step 9 debug APK. New tests cover selected photo IDs, share intents, skipped-file completion, cache replacement and pruning, corrupt JSON, and active-category Trash approval. ADB listed no device during the Step 9 build. The earlier search build ran on a Moto G62 5G with Android 13. The updated UI and [cleanup workflow](README.md#similar-and-trash) still need device testing with disposable photos.
+**Verification scope.** All 39 JVM tests passed. Gradle built both APKs and installed the v1.0 debug update over v0.1 on the Moto G62 5G. ADB confirmed version code 2 with the original installation time. Both APKs contain the uncompressed CLIP models. The release APK is unsigned. R8 preserved the protected class names. Gradle packaged four native libraries without stripping their symbols.
+
+**Device checks remaining.** Verify the launcher, splash, indexed photo count and [cleanup workflow](README.md#similar-and-trash) using disposable photos. Test the signed release separately.
 
 **Manual device check.** The user confirmed that gallery indexing and photo search work, the app works offline, and both gibberish and single-character queries trigger validation messages. Rejection of meaningful descriptions with no matching photo still needs testing.
 
@@ -66,7 +70,8 @@ Paths below are relative to `android/app/src/main/java/com/ranjit/semanticphotos
 ## 5. Prioritized Next Steps
 
 - [x] Verify indexing, photo search, input validation and offline operation on the Moto G62 5G.
-- [ ] Verify an in-place upgrade on the phone, compare the indexed count and test Find Similar.
+- [ ] Verify the Visora launcher, themed icon and light/dark cold starts on a phone. Compare the indexed count after an in-place update and test Find Similar.
+- [ ] Sign the release with the distribution key and test inference, Room and worker recovery on the optimized build.
 - [ ] Test multi-select Share and Trash on disposable photos in the gallery, text results and Find Similar.
 - [ ] Check per-category selections, cache restore after restart, permission changes, system cancellation and Trash recovery.
 - [ ] Check full-screen preview, Open in Gallery and indexing recovery after an interruption.

@@ -115,7 +115,7 @@ internal fun SimilarScreen(
             Surface(tonalElevation = 3.dp) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
                     Text(if (indexing) "Wait for indexing to finish before cleanup."
-                        else "Photos can usually be restored from Trash for 30 days.",
+                        else "Restore within 30 days from Google Photos or Files → Trash.",
                         style = MaterialTheme.typography.bodySmall)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Button(
