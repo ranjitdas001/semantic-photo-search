@@ -23,7 +23,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
@@ -48,6 +49,13 @@ import com.ranjit.semanticphotosearch.media.MediaPermissionGate
 import com.ranjit.semanticphotosearch.media.PhotoAccess
 import com.ranjit.semanticphotosearch.media.MediaTrashHelper
 
+@Composable
+internal fun OptionsButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    IconButton(onClick = onClick, modifier = modifier) {
+        Icon(Icons.Default.MoreVert, contentDescription = "Options", modifier = Modifier.rotate(90f))
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(
@@ -64,7 +72,7 @@ fun SearchScreen(
     val work by vm.work.collectAsStateWithLifecycle()
     val skipped = work?.takeIf { it.state == WorkInfo.State.SUCCEEDED }?.outputData?.getInt("skipped", 0) ?: 0
     val indexed by vm.indexedCount.collectAsStateWithLifecycle()
-    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var showOptions by rememberSaveable { mutableStateOf(false) }
     var manageSelection by rememberSaveable { mutableStateOf(false) }
     LifecycleResumeEffect(vm) {
         vm.refreshGallery()
@@ -84,14 +92,12 @@ fun SearchScreen(
         val content = Modifier.padding(padding).imePadding().fillMaxSize()
         if (vm.access == PhotoAccess.DENIED) {
             Column(content.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                IconButton(onClick = { showDiagnostics = true }, modifier = Modifier.align(Alignment.End)) {
-                    Icon(Icons.Default.Info, "Model & Diagnostics")
-                }
+                OptionsButton(onClick = { showOptions = true }, modifier = Modifier.align(Alignment.End))
                 MediaPermissionGate { _, _ -> LaunchedEffect(Unit) { vm.refreshGallery() } }
             }
         } else if (similarTab) {
             SimilarScreen(content, vm, indexed, skipped, work?.state?.isFinished == false,
-                diagnostics = { showDiagnostics = true },
+                onOptions = { showOptions = true },
                 requestTrash = { vm.cleanup.requestTrash { trash.launch(it) } },
                 findSimilar = { photo ->
                     similarTab = false
@@ -99,7 +105,7 @@ fun SearchScreen(
                 })
         } else {
             Gallery(content, vm, indexed, skipped, work,
-                diagnostics = { showDiagnostics = true },
+                onOptions = { showOptions = true },
                 manage = { manageSelection = true },
                 trash = { photoTrash.launch(it) })
         }
@@ -113,29 +119,33 @@ fun SearchScreen(
             }
         }
     }
-    if (showDiagnostics) {
+    if (showOptions) {
         ModalBottomSheet(
-            onDismissRequest = { showDiagnostics = false },
+            onDismissRequest = { showOptions = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             Column(
                 Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Model & Diagnostics", style = MaterialTheme.typography.headlineSmall)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Show similarity scores", Modifier.weight(1f))
-                    Switch(checked = vm.showScores, onCheckedChange = { vm.showScores = it })
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Options", style = MaterialTheme.typography.headlineSmall)
+                    Text("Offline · On this device", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (vm.access != PhotoAccess.DENIED) {
                     Text("${indexed ?: "…"} / ${vm.galleryCount ?: "…"} photos indexed")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = vm::refreshGallery) { Text("Re-scan Gallery") }
                         FilledTonalButton(
-                            onClick = { vm.index(); showDiagnostics = false },
+                            onClick = { vm.index(); showOptions = false },
                             enabled = vm.galleryCount != null && work?.state?.isFinished != false,
                         ) { Text(if ((indexed ?: 0) > 0) "Re-index" else "Index") }
                     }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Show similarity scores", Modifier.weight(1f))
+                    Switch(checked = vm.showScores, onCheckedChange = { vm.showScores = it })
                 }
                 HorizontalDivider()
                 diagnostics(work?.state?.isFinished == false)
@@ -159,7 +169,7 @@ private fun Gallery(
     indexed: Int?,
     skipped: Int,
     work: WorkInfo?,
-    diagnostics: () -> Unit,
+    onOptions: () -> Unit,
     manage: () -> Unit,
     trash: (androidx.activity.result.IntentSenderRequest) -> Unit,
 ) {
@@ -182,7 +192,7 @@ private fun Gallery(
         if (vm.selectedPhotoIds.isNotEmpty() && ready) {
             SelectionBar(vm, trash)
         } else if (source == null) {
-            SearchControls(vm, diagnostics, manage)
+            SearchControls(vm, onOptions, manage)
         } else if (ready) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -257,7 +267,7 @@ private fun Gallery(
 }
 
 @Composable
-private fun SearchControls(vm: SearchViewModel, diagnostics: () -> Unit, manage: () -> Unit) {
+private fun SearchControls(vm: SearchViewModel, onOptions: () -> Unit, manage: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     fun submit(text: String) {
@@ -283,9 +293,10 @@ private fun SearchControls(vm: SearchViewModel, diagnostics: () -> Unit, manage:
         trailingIcon = {
             if (vm.query.isNotEmpty()) IconButton(onClick = { vm.edit("") }) {
                 Icon(Icons.Default.Close, "Clear search")
-            } else IconButton(onClick = { focus.clearFocus(); diagnostics() }) {
-                Icon(Icons.Default.Info, "Model & Diagnostics")
-            }
+            } else OptionsButton(onClick = {
+                focus.clearFocus()
+                onOptions()
+            })
         },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { submit(vm.query) }),

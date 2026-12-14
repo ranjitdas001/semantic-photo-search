@@ -10,8 +10,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -46,7 +44,7 @@ internal fun SimilarScreen(
     indexed: Int?,
     skipped: Int,
     indexing: Boolean,
-    diagnostics: () -> Unit,
+    onOptions: () -> Unit,
     requestTrash: () -> Unit,
     findSimilar: (GalleryMediaItem) -> Unit,
 ) {
@@ -78,9 +76,7 @@ internal fun SimilarScreen(
                             onClick = { tab.scan(vm.galleryItems, indexed ?: 0) },
                             enabled = ready && !tab.processing && vm.galleryItems.isNotEmpty(),
                         ) { Text("Scan") }
-                        IconButton(onClick = diagnostics) {
-                            Icon(Icons.Default.Info, "Model & Diagnostics")
-                        }
+                        OptionsButton(onClick = onOptions)
                     }
                     if (!ready) {
                         if (vm.scanFailed) TextButton(onClick = vm::refreshGallery) { Text("Re-scan Gallery") }

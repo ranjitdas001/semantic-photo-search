@@ -8,8 +8,11 @@ import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -18,9 +21,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -68,10 +76,26 @@ class MainActivity : ComponentActivity() {
                 else -> lightColorScheme(primary = Color(0xFF006B60), surface = Color.White)
             }
             MaterialTheme(colorScheme = colors) {
-                SearchScreen { indexing -> ModelDiagnostics(indexing) }
+                SearchScreen { indexing -> DiagnosticsSection(indexing) }
             }
         }
     }
+}
+
+@Composable
+private fun DiagnosticsSection(indexing: Boolean) {
+    var expanded by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clickable(role = Role.Button) { expanded = !expanded }
+            .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Diagnostics", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null,
+            modifier = Modifier.rotate(if (expanded) 180f else 0f))
+    }
+    if (expanded) ModelDiagnostics(indexing)
 }
 
 @Composable
@@ -89,10 +113,6 @@ private fun ModelDiagnostics(indexing: Boolean) {
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
-            Text("Offline · On this device", Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                style = MaterialTheme.typography.labelMedium)
-        }
         Text("CLIP ViT-B/32  ·  ExecuTorch 1.6.0", color = MaterialTheme.colorScheme.primary)
         if (sizes.isEmpty()) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
