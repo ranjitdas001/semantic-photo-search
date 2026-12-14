@@ -48,23 +48,25 @@ private class Snapshot(rows: List<PhotoEmbeddingEntity>) {
         return score
     }
 
-    suspend fun rank(
+    private data class Candidate(val index: Int, val score: Float)
+
+    private suspend fun nearest(
         visible: Set<Long>,
         vector: FloatArray,
-        topK: Int,
-        parts: List<String>,
-        encode: suspend (String) -> FloatArray,
-    ): List<SearchResultItem> {
-        // Match the prototype's scene candidate pool even for a one-result request.
-        val capacity = minOf(mediaIds.size, maxOf(20, topK))
+        limit: Int,
+        floor: Float,
+        excludeIndex: Int = -1,
+    ): List<Candidate> {
+        val capacity = minOf(mediaIds.size, limit)
+        if (capacity <= 0) return emptyList()
         val scores = FloatArray(capacity)
         val indices = IntArray(capacity)
         var size = 0
         for (i in mediaIds.indices) {
             if (i % 128 == 0) currentCoroutineContext().ensureActive()
-            if (mediaIds[i] !in visible) continue
+            if (i == excludeIndex || mediaIds[i] !in visible) continue
             val score = dot(i, vector)
-            if (!score.isFinite() || score < SearchConfig.MIN_SCORE) continue
+            if (!score.isFinite() || score < floor) continue
             if (size == capacity && score <= scores[size - 1]) continue
             var pos = minOf(size, capacity - 1)
             while (pos > 0 && scores[pos - 1] < score) {
@@ -76,14 +78,40 @@ private class Snapshot(rows: List<PhotoEmbeddingEntity>) {
             scores[pos] = score
             if (size < capacity) size++
         }
-        if (size == 0) return emptyList()
+        return List(size) { Candidate(indices[it], scores[it]) }
+    }
+
+    // A null result distinguishes an unavailable source from a valid search with no matches.
+    suspend fun similar(
+        sourceId: Long,
+        visible: Set<Long>,
+        topK: Int,
+        minimum: Float,
+    ): List<SearchResultItem>? {
+        if (sourceId !in visible) return null
+        val source = mediaIds.indexOf(sourceId)
+        if (source < 0) return null
+        val vector = embeddings.copyOfRange(source * DIM, (source + 1) * DIM)
+        return nearest(visible, vector, topK, minimum, source).map { (i, score) ->
+            SearchResultItem(mediaIds[i], uris[i], score)
+        }
+    }
+
+    suspend fun rank(
+        visible: Set<Long>,
+        vector: FloatArray,
+        topK: Int,
+        parts: List<String>,
+        encode: suspend (String) -> FloatArray,
+    ): List<SearchResultItem> {
+        // Match the prototype's scene candidate pool even for a one-result request.
+        val candidates = nearest(visible, vector, maxOf(20, topK), SearchConfig.MIN_SCORE)
+        if (candidates.isEmpty()) return emptyList()
         val cues = parts.map { encode(it) }
         val results = mutableListOf<SearchResultItem>()
         var cutoff = SearchConfig.MIN_SCORE
-        for (pos in 0 until size) {
-            val score = scores[pos]
+        for ((i, score) in candidates) {
             if (score < cutoff || results.size == topK) break
-            val i = indices[pos]
             if (cues.any { dot(i, it) < SearchConfig.MIN_SCORE }) continue
             if (results.isEmpty()) {
                 if (cues.isNotEmpty() && score < SearchConfig.CONFIDENT_SCORE) break
@@ -118,6 +146,26 @@ class SemanticSearchRepository(
         currentCoroutineContext().ensureActive()
         require(vector.size == DIM)
         vector
+    }
+
+    suspend fun findSimilar(
+        sourceMediaId: Long,
+        topK: Int = 24,
+        minSimilarity: Float = 0.75f,
+    ): SearchOutcome = withContext(Dispatchers.Default) {
+        val start = System.nanoTime()
+        fun elapsed() = (System.nanoTime() - start) / 1_000_000
+        val index = snapshot.filterNotNull().first()
+        val visible = visibleIds.value
+        val matches = index.similar(sourceMediaId, visible, topK, minSimilarity)
+            ?: return@withContext SearchOutcome(
+                emptyList(), elapsed(), 0, false, "Index this photo first to find similar images.",
+            )
+        val searched = if (topK > 0) index.count(visible) - 1 else 0
+        SearchOutcome(
+            matches, elapsed(), searched, matches.isEmpty(),
+            if (matches.isEmpty()) "No very similar photos found." else null,
+        )
     }
 
     suspend fun search(rawQuery: String, topK: Int = 24): SearchOutcome = withContext(Dispatchers.Default) {

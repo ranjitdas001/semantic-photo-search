@@ -5,6 +5,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ranjit.semanticphotosearch.data.db.AppDatabase
+import com.ranjit.semanticphotosearch.media.GalleryMediaItem
 import com.ranjit.semanticphotosearch.media.MediaStoreScanner
 import com.ranjit.semanticphotosearch.media.PhotoAccess
 import com.ranjit.semanticphotosearch.media.photoAccess
@@ -28,19 +29,30 @@ class SearchViewModel(private val app: Application) : AndroidViewModel(app) {
     val work = IndexScheduler.observeWorkInfo(app).stateIn(viewModelScope, SharingStarted.Eagerly, null)
     internal var access by mutableStateOf(app.photoAccess())
         private set
-    var galleryCount by mutableStateOf<Int?>(null)
+    var galleryItems by mutableStateOf<List<GalleryMediaItem>>(emptyList())
         private set
+    internal var sections by mutableStateOf<List<DateSection>>(emptyList())
+        private set
+    private var byId: Map<Long, GalleryMediaItem> = emptyMap()
+    private var scanned by mutableStateOf(false)
+    val galleryCount: Int? get() = if (scanned) galleryItems.size else null
+    var showScores by mutableStateOf(false)
     var scanFailed by mutableStateOf(false)
         private set
     var query by mutableStateOf("")
         private set
     var searching by mutableStateOf(false)
         private set
-    var outcome by mutableStateOf<SearchOutcome?>(null)
+    private var textOutcome by mutableStateOf<SearchOutcome?>(null)
+    private var similarOutcome by mutableStateOf<SearchOutcome?>(null)
+    var similarSource by mutableStateOf<GalleryMediaItem?>(null)
         private set
-    var statusMessage by mutableStateOf<String?>(null)
-        private set
-    var selectedResult by mutableStateOf<SearchResultItem?>(null)
+    val outcome get() = if (similarSource == null) textOutcome else similarOutcome
+    val browsing get() = similarSource == null && query.isBlank() && !searching && textOutcome == null
+    val displayItems by derivedStateOf {
+        if (browsing) galleryItems else outcome?.results.orEmpty().mapNotNull { byId[it.mediaId] }
+    }
+    var previewIndex by mutableStateOf<Int?>(null)
         private set
 
     private var scanJob: Job? = null
@@ -54,66 +66,91 @@ class SearchViewModel(private val app: Application) : AndroidViewModel(app) {
     fun refreshGallery() {
         scanJob?.cancel()
         access = app.photoAccess()
-        galleryCount = null
+        scanned = false
         scanFailed = false
         if (access == PhotoAccess.DENIED) {
-            visibleIds.value = emptySet()
-            edit("")
+            resetGallery()
             return
         }
         scanJob = viewModelScope.launch {
             try {
                 // Recheck both full and partial grants. A photo can disappear while the app is paused.
-                val ids = withContext(Dispatchers.IO) {
-                    buildSet<Long> { MediaStoreScanner.scan(app.contentResolver) { add(it.mediaId) } }
+                val (items, lookup, groups) = withContext(Dispatchers.IO) {
+                    val photos = MediaStoreScanner.scanAll(app)
+                    Triple(photos, photos.associateBy { it.mediaId }, dateSections(photos) { it.dateModified })
                 }
-                if (ids != visibleIds.value) {
-                    visibleIds.value = ids
-                    edit(query)
+                if (galleryItems != items) {
+                    // Clear any stale source, preview or ranked result after a permission or library change.
+                    edit("")
+                    galleryItems = items
+                    byId = lookup
+                    visibleIds.value = lookup.keys
                 }
-                galleryCount = ids.size
+                sections = groups
+                scanned = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: RuntimeException) {
-                visibleIds.value = emptySet()
-                edit(query)
+            } catch (_: Exception) {
+                resetGallery()
                 access = app.photoAccess()
                 scanFailed = true
             }
         }
     }
 
+    private fun resetGallery() {
+        edit("")
+        galleryItems = emptyList()
+        sections = emptyList()
+        byId = emptyMap()
+        visibleIds.value = emptySet()
+    }
+
     fun edit(value: String) {
-        searchJob?.cancel()
+        clearSimilar()
         query = value
-        searching = false
-        outcome = null
-        statusMessage = null
-        selectedResult = null
+        textOutcome = null
     }
 
     fun submit(value: String = query) {
         edit(value)
-        if (galleryCount == null) return
+        if (scanned) runSearch { repository.search(value) }
+    }
+
+    fun findSimilar(item: GalleryMediaItem) {
+        if (!scanned || item.mediaId !in visibleIds.value) return
+        clearSimilar()
+        similarSource = item
+        runSearch { repository.findSimilar(item.mediaId) }
+    }
+
+    fun clearSimilar() {
+        searchJob?.cancel()
+        searching = false
+        previewIndex = null
+        similarSource = null
+        similarOutcome = null
+    }
+
+    private fun runSearch(search: suspend () -> SearchOutcome) {
         searching = true
         searchJob = viewModelScope.launch {
-            try {
-                val result = repository.search(value)
-                outcome = result
-                statusMessage = result.statusMessage
+            val result = try {
+                search()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                statusMessage = "Search failed. Check Model & Diagnostics and try again."
+                SearchOutcome(emptyList(), 0, 0, false, "Search failed. Check Model & Diagnostics and try again.")
             } catch (_: LinkageError) {
-                statusMessage = "Could not load ExecuTorch on this device."
-            } finally {
-                if (isActive) searching = false
+                SearchOutcome(emptyList(), 0, 0, false, "Could not load ExecuTorch on this device.")
             }
+            ensureActive()
+            if (similarSource == null) textOutcome = result else similarOutcome = result
+            searching = false
         }
     }
 
-    fun preview(item: SearchResultItem?) { selectedResult = item }
+    fun preview(index: Int?) { previewIndex = index }
     fun index() { IndexScheduler.enqueueIncrementalIndex(app) }
     fun resume() { IndexScheduler.restartIncrementalIndex(app) }
     fun stop() { IndexScheduler.cancelIndexing(app) }

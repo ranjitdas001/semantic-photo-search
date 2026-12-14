@@ -1,15 +1,14 @@
 package com.ranjit.semanticphotosearch.ui
 
 import android.Manifest
-import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -29,17 +28,16 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.work.WorkInfo
 import coil.compose.AsyncImage
+import com.ranjit.semanticphotosearch.media.GalleryMediaItem
 import com.ranjit.semanticphotosearch.media.MediaPermissionGate
 import com.ranjit.semanticphotosearch.media.PhotoAccess
-import com.ranjit.semanticphotosearch.search.SearchResultItem
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -59,9 +57,12 @@ fun SearchScreen(
     Scaffold(topBar = {
         TopAppBar(
             title = {
-                Text("Semantic Photo Search", style = MaterialTheme.typography.titleLarge)
-                Text("●  Offline · On this device", style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary)
+                Column {
+                    Text("Semantic Photo Search", style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Offline · On this device", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             },
             actions = {
                 IconButton(onClick = { showDiagnostics = true }) {
@@ -89,12 +90,39 @@ fun SearchScreen(
         }
     }
     if (showDiagnostics) {
-        ModalBottomSheet(onDismissRequest = { showDiagnostics = false }) {
-            diagnostics(work?.state?.isFinished == false)
+        ModalBottomSheet(
+            onDismissRequest = { showDiagnostics = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Model & Diagnostics", style = MaterialTheme.typography.headlineSmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Show similarity scores", Modifier.weight(1f))
+                    Switch(checked = vm.showScores, onCheckedChange = { vm.showScores = it })
+                }
+                if (vm.access != PhotoAccess.DENIED) {
+                    Text("${indexed ?: "…"} / ${vm.galleryCount ?: "…"} photos indexed")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = vm::refreshGallery) { Text("Re-scan Gallery") }
+                        FilledTonalButton(
+                            onClick = { vm.index(); showDiagnostics = false },
+                            enabled = vm.galleryCount != null && work?.state?.isFinished != false,
+                        ) { Text(if ((indexed ?: 0) > 0) "Re-index" else "Index") }
+                    }
+                }
+                HorizontalDivider()
+                diagnostics(work?.state?.isFinished == false)
+            }
         }
     }
+    BackHandler(enabled = vm.similarSource != null && vm.previewIndex == null) { vm.clearSimilar() }
     if (vm.galleryCount != null && vm.access != PhotoAccess.DENIED) {
-        vm.selectedResult?.let { Preview(it) { vm.preview(null) } }
+        vm.previewIndex?.let { index ->
+            Preview(vm.displayItems, index, vm.outcome?.results.orEmpty(), vm::preview, vm::findSimilar)
+        }
     }
 }
 
@@ -106,84 +134,146 @@ private fun Gallery(
     work: WorkInfo?,
     manage: () -> Unit,
 ) {
-    val ready = vm.galleryCount != null && indexed != null
-    val outcome = vm.outcome.takeIf { ready }
-    val results = outcome?.results.orEmpty()
+    val ready = vm.galleryCount != null
+    val source = vm.similarSource
+    val outcome = vm.outcome
+    val photos = vm.displayItems
+    val sections = if (vm.browsing) vm.sections else null
+    val homeGrid = rememberLazyGridState()
+    val textGrid = rememberLazyGridState()
+    val similarGrid = key(source?.mediaId) { rememberLazyGridState() }
+    val grid = when {
+        source != null -> similarGrid
+        vm.browsing -> homeGrid
+        else -> textGrid
+    }
+    val scores = remember(outcome) { outcome?.results.orEmpty().associate { it.mediaId to it.score } }
+    val showScores = vm.showScores && !vm.browsing
+    Column(modifier) {
+        if (source != null && ready) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AsyncImage(model = source.contentUri, contentDescription = "Source photo",
+                    modifier = Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)),
+                    contentScale = ContentScale.Crop)
+                Column(Modifier.weight(1f)) {
+                    Text("Similar photos", style = MaterialTheme.typography.titleMedium)
+                    Text(if (outcome == null) "Finding matches…" else "${photos.size} results · ${outcome.latencyMs} ms",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = vm::clearSimilar) { Text("Clear") }
+            }
+        }
+        if (!ready) {
+            if (vm.scanFailed) {
+                Text("Couldn’t read your gallery. Check photo access and re-scan.", Modifier.padding(16.dp))
+                TextButton(onClick = vm::refreshGallery) { Text("Re-scan Gallery") }
+            } else LinearProgressIndicator(Modifier.fillMaxWidth())
+            return@Column
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            state = grid,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            item(key = "controls", span = { GridItemSpan(maxLineSpan) }) {
+                Column {
+                    if (source == null) SearchControls(vm, manage)
+                    IndexBar(vm, indexed, work)
+                    if (vm.searching) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                    val message = when {
+                        vm.searching -> null
+                        outcome != null -> outcome.statusMessage
+                        vm.galleryCount == 0 -> "No photos available. Add photos or check access."
+                        !vm.browsing -> "Press Search to find photos on this device."
+                        else -> null
+                    }
+                    message?.let { Text(it, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge) }
+                    if (source == null && outcome != null && outcome.searchedCount > 0) {
+                        Text("${photos.size} results · ${outcome.searchedCount} searched · ${outcome.latencyMs} ms",
+                            Modifier.padding(12.dp), style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            if (sections != null) {
+                for (section in sections) {
+                    // A future-dated file can split a month into two sections around Today.
+                    item(
+                        key = "date-${section.title}-${photos[section.start].mediaId}",
+                        contentType = "date", span = { GridItemSpan(maxLineSpan) },
+                    ) {
+                        Text(section.title, Modifier.padding(start = 12.dp, top = 14.dp, bottom = 7.dp),
+                            style = MaterialTheme.typography.titleMedium)
+                    }
+                    items(section.count, key = { photos[section.start + it].mediaId }, contentType = { "photo" }) {
+                        val position = section.start + it
+                        Thumbnail(photos[position], null) { vm.preview(position) }
+                    }
+                }
+            } else {
+                itemsIndexed(photos, key = { _, photo -> photo.mediaId }, contentType = { _, _ -> "photo" }) { i, photo ->
+                    Thumbnail(photo, if (showScores) scores[photo.mediaId] else null) { vm.preview(i) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchControls(vm: SearchViewModel, manage: () -> Unit) {
     val focus = LocalFocusManager.current
     fun submit(text: String) {
         focus.clearFocus()
         vm.submit(text)
     }
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(3),
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+    OutlinedTextField(
+        value = vm.query, onValueChange = vm::edit,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), singleLine = true,
+        placeholder = { Text("Describe a photo…") },
+        shape = RoundedCornerShape(28.dp),
+        leadingIcon = {
+            IconButton(onClick = { submit(vm.query) }) { Icon(Icons.Default.Search, "Search") }
+        },
+        trailingIcon = {
+            if (vm.query.isNotEmpty()) IconButton(onClick = { vm.edit("") }) {
+                Icon(Icons.Default.Close, "Clear search")
+            }
+        },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { submit(vm.query) }),
+    )
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column {
-                OutlinedTextField(
-                    value = vm.query, onValueChange = vm::edit,
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    placeholder = { Text("Describe a photo…") },
-                    shape = RoundedCornerShape(20.dp),
-                    leadingIcon = {
-                        IconButton(onClick = { submit(vm.query) }, enabled = ready) {
-                            Icon(Icons.Default.Search, "Search")
-                        }
-                    },
-                    trailingIcon = {
-                        if (vm.query.isNotEmpty()) IconButton(onClick = { vm.edit("") }) {
-                            Icon(Icons.Default.Close, "Clear search")
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { submit(vm.query) }),
-                )
-                Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-                    for (label in listOf("Dog", "Sunset", "Screenshot", "Food", "Documents")) {
-                        SuggestionChip(onClick = { submit(label) }, label = { Text(label) }, enabled = ready)
-                    }
-                }
-                if (vm.access == PhotoAccess.SELECTED) {
-                    TextButton(onClick = manage) { Text("Selected photos only · Manage access") }
-                }
-                IndexBar(vm, indexed, work)
-                if (vm.searching) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
-                val message = when {
-                    vm.scanFailed -> "Couldn’t read your gallery. Check photo access and re-scan."
-                    !ready -> "Checking your photo library…"
-                    vm.searching -> "Searching on this device…"
-                    vm.statusMessage != null -> vm.statusMessage
-                    vm.galleryCount == 0 -> "No photos available. Add photos or check access."
-                    indexed == 0 -> "No photos indexed yet. Tap Index to get started."
-                    outcome == null -> "Try a description like “a dog on the beach”."
-                    else -> null
-                }
-                message?.let {
-                    Text(it, Modifier.padding(vertical = 16.dp), style = MaterialTheme.typography.bodyLarge)
-                }
-                if (outcome != null && outcome.searchedCount > 0) {
-                    Text("${results.size} results · ${outcome.searchedCount} searched · ${outcome.latencyMs} ms",
-                        Modifier.padding(vertical = 10.dp), style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+        for (label in listOf("Dog", "Sunset", "Screenshot", "Food", "Documents")) {
+            item(key = label) {
+                SuggestionChip(onClick = { submit(label) }, label = { Text(label) }, shape = RoundedCornerShape(20.dp))
             }
         }
-        items(results, key = { it.mediaId }, contentType = { "photo_result" }) { photo ->
-            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant).clickable { vm.preview(photo) }) {
-                AsyncImage(
-                    model = photo.contentUri, contentDescription = "Photo with similarity %.3f".format(photo.score),
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1f), contentScale = ContentScale.Crop,
-                )
-                Text("%.3f".format(photo.score),
-                    Modifier.align(Alignment.BottomEnd).padding(5.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                    color = Color.White, style = MaterialTheme.typography.labelSmall)
-            }
+    }
+    if (vm.access == PhotoAccess.SELECTED) {
+        TextButton(onClick = manage) { Text("Selected photos only · Manage access") }
+    }
+}
+
+@Composable
+private fun Thumbnail(photo: GalleryMediaItem, score: Float?, onClick: () -> Unit) {
+    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp))
+        .background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick)) {
+        AsyncImage(model = photo.contentUri, contentDescription = photo.displayName,
+            modifier = Modifier.fillMaxWidth().aspectRatio(1f), contentScale = ContentScale.Crop)
+        if (score != null) {
+            Text("%.3f".format(score),
+                Modifier.align(Alignment.BottomEnd).padding(5.dp)
+                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                color = Color.White, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
@@ -196,10 +286,17 @@ private fun IndexBar(vm: SearchViewModel, indexed: Int?, work: WorkInfo?) {
     val total = data?.getInt("total", 0) ?: 0
     val processed = data?.getInt("processed", 0) ?: 0
     val skipped = data?.getInt("skipped", 0) ?: 0
-    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+    val count = indexed ?: return
+    val pending = (vm.galleryCount ?: 0) - count
+    val skippedOnly = work?.state == WorkInfo.State.SUCCEEDED && pending == skipped
+    if (!active && work?.state != WorkInfo.State.FAILED && work?.state != WorkInfo.State.CANCELLED &&
+        (pending <= 0 || skippedOnly)
+    ) return
+    Surface(Modifier.padding(horizontal = 12.dp), shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${indexed ?: "…"} / ${vm.galleryCount ?: "…"} indexed", Modifier.weight(1f),
+                Text("$count / ${vm.galleryCount ?: "…"} indexed", Modifier.weight(1f),
                     style = MaterialTheme.typography.labelLarge)
                 if (active) {
                     if (work?.state == WorkInfo.State.ENQUEUED) {
@@ -207,7 +304,6 @@ private fun IndexBar(vm: SearchViewModel, indexed: Int?, work: WorkInfo?) {
                     }
                     OutlinedButton(onClick = vm::stop) { Text("Stop") }
                 } else {
-                    TextButton(onClick = vm::refreshGallery) { Text("Re-scan") }
                     FilledTonalButton(onClick = vm::index, enabled = vm.galleryCount != null) {
                         Text(if (work?.state == WorkInfo.State.CANCELLED) "Resume" else "Index")
                     }
@@ -219,7 +315,6 @@ private fun IndexBar(vm: SearchViewModel, indexed: Int?, work: WorkInfo?) {
                     else "$processed / $total processed · $skipped skipped"
                 WorkInfo.State.CANCELLED -> "Stopped · Progress saved"
                 WorkInfo.State.FAILED -> data?.getString("error") ?: "Indexing failed. Try again."
-                WorkInfo.State.SUCCEEDED -> if (skipped > 0) "Finished · $skipped skipped" else null
                 else -> null
             }
             status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -239,39 +334,6 @@ private fun IndexBar(vm: SearchViewModel, indexed: Int?, work: WorkInfo?) {
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun Preview(photo: SearchResultItem, close: () -> Unit) {
-    val context = LocalContext.current
-    var error by remember(photo) { mutableStateOf<String?>(null) }
-    Dialog(onDismissRequest = close, properties = DialogProperties(
-        usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
-    )) {
-        Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding().padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = close) { Icon(Icons.Default.Close, "Close preview", tint = Color.White) }
-                Text("Similarity %.4f".format(photo.score), color = Color.White)
-            }
-            AsyncImage(model = photo.contentUri, contentDescription = "Selected photo",
-                modifier = Modifier.fillMaxWidth().weight(1f), contentScale = ContentScale.Fit,
-                onError = { error = "Photo unavailable. Check access and re-scan." })
-            error?.let { Text(it, color = Color.White) }
-            Button(modifier = Modifier.fillMaxWidth(), onClick = {
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(Uri.parse(photo.contentUri), "image/*")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                try {
-                    context.startActivity(intent)
-                } catch (_: ActivityNotFoundException) {
-                    error = "No gallery app available."
-                } catch (_: SecurityException) {
-                    error = "Photo access changed. Please re-scan."
-                }
-            }) { Text("Open in Gallery") }
         }
     }
 }

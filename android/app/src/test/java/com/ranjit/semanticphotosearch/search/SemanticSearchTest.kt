@@ -110,4 +110,52 @@ class SemanticSearchTest {
             scope.cancel()
         }
     }
+
+    private fun similar(
+        visible: Set<Long> = setOf(1L, 2L, 3L, 4L),
+        source: Long = 1L,
+        limit: Int = 24,
+        minimum: Float = .75f,
+    ) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val rows = listOf(
+                photo(1, 1f), photo(2, .75f), photo(3, .749f), photo(4, .94f), photo(5, .99f),
+            )
+            val repo = SemanticSearchRepository(
+                flowOf(rows), scope, MutableStateFlow(visible),
+                { error("Image search should not validate text") },
+                { error("Image search should not call CLIP") },
+            )
+            withTimeout(5000) { repo.findSimilar(source, limit, minimum) }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun imageSearchExcludesSourceAndHiddenRowsAndIncludesExactFloor() {
+        val result = similar()
+        assertEquals(listOf(4L, 2L), result.results.map { it.mediaId })
+        assertEquals(listOf(.94f, .75f), result.results.map { it.score })
+        assertEquals(3, result.searchedCount)
+        assertFalse(result.isLowConfidence)
+        assertEquals(4L, similar(limit = 1).results.single().mediaId)
+    }
+
+    @Test fun imageSearchHonorsThresholdAndHandlesEmptyResults() {
+        assertEquals(3, similar(minimum = .7f).results.size)
+        val result = similar(minimum = .95f)
+        assertTrue(result.results.isEmpty())
+        assertEquals("No very similar photos found.", result.statusMessage)
+        assertEquals(3, result.searchedCount)
+        assertEquals(0, similar(visible = setOf(1L)).searchedCount)
+    }
+
+    @Test fun imageSearchRejectsUnindexedAndInaccessibleSources() {
+        for (result in listOf(similar(visible = setOf(2L, 9L), source = 9L), similar(source = 5L))) {
+            assertEquals(0, result.searchedCount)
+            assertTrue(result.results.isEmpty())
+            assertEquals("Index this photo first to find similar images.", result.statusMessage)
+        }
+    }
 }
