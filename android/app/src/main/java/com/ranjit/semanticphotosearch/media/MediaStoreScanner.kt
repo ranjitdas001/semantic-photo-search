@@ -18,6 +18,8 @@ data class GalleryMediaItem(
     val dateModified: Long,
     val fileSize: Long,
     val displayName: String,
+    val width: Int = 0,
+    val height: Int = 0,
 )
 
 object MediaStoreScanner {
@@ -32,7 +34,7 @@ object MediaStoreScanner {
     }
 
     private fun query(resolver: ContentResolver): Cursor? {
-        val columns = arrayOf(Media._ID, Media.DATE_MODIFIED, Media.SIZE, Media.DISPLAY_NAME)
+        val columns = arrayOf(Media._ID, Media.DATE_MODIFIED, Media.SIZE, Media.DISPLAY_NAME, Media.WIDTH, Media.HEIGHT)
         return resolver.query(
             Media.EXTERNAL_CONTENT_URI, columns, "${Media.SIZE} > 0", null, "${Media.DATE_MODIFIED} DESC",
         )
@@ -46,6 +48,8 @@ object MediaStoreScanner {
             val modifiedColumn = it.getColumnIndexOrThrow(Media.DATE_MODIFIED)
             val sizeColumn = it.getColumnIndexOrThrow(Media.SIZE)
             val nameColumn = it.getColumnIndexOrThrow(Media.DISPLAY_NAME)
+            val widthColumn = it.getColumnIndex(Media.WIDTH)
+            val heightColumn = it.getColumnIndex(Media.HEIGHT)
             var count = 0
             while (it.moveToNext()) {
                 val id = it.getLong(idColumn)
@@ -56,6 +60,8 @@ object MediaStoreScanner {
                         dateModified = it.getLong(modifiedColumn),
                         fileSize = it.getLong(sizeColumn),
                         displayName = it.getString(nameColumn).orEmpty(),
+                        width = if (widthColumn >= 0) it.getInt(widthColumn).coerceAtLeast(0) else 0,
+                        height = if (heightColumn >= 0) it.getInt(heightColumn).coerceAtLeast(0) else 0,
                     ),
                 )
                 count++

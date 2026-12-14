@@ -13,12 +13,15 @@ data class PhotoEmbeddingEntity(
     val fileSize: Long,
     val embedding: ByteArray,
     val modelVersion: String = MODEL_VERSION,
+    val dHash: Long? = null,
+    val sha256: String? = null,
 ) {
     override fun equals(other: Any?): Boolean =
         this === other || (other is PhotoEmbeddingEntity &&
             mediaId == other.mediaId && contentUri == other.contentUri &&
             dateModified == other.dateModified && fileSize == other.fileSize &&
-            modelVersion == other.modelVersion && embedding.contentEquals(other.embedding))
+            modelVersion == other.modelVersion && dHash == other.dHash &&
+            sha256 == other.sha256 && embedding.contentEquals(other.embedding))
 
     override fun hashCode(): Int {
         var result = mediaId.hashCode()
@@ -26,6 +29,8 @@ data class PhotoEmbeddingEntity(
         result = 31 * result + dateModified.hashCode()
         result = 31 * result + fileSize.hashCode()
         result = 31 * result + embedding.contentHashCode()
-        return 31 * result + modelVersion.hashCode()
+        result = 31 * result + modelVersion.hashCode()
+        result = 31 * result + dHash.hashCode()
+        return 31 * result + sha256.hashCode()
     }
 }

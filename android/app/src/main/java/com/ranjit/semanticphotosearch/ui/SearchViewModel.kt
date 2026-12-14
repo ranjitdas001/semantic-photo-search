@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.SavedStateHandle
 import com.ranjit.semanticphotosearch.data.db.AppDatabase
 import com.ranjit.semanticphotosearch.media.GalleryMediaItem
 import com.ranjit.semanticphotosearch.media.MediaStoreScanner
@@ -15,11 +16,13 @@ import com.ranjit.semanticphotosearch.worker.IndexScheduler
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-class SearchViewModel(private val app: Application) : AndroidViewModel(app) {
+class SearchViewModel(private val app: Application, savedState: SavedStateHandle) : AndroidViewModel(app) {
     private val encoder = ClipEncoderManager(app)
     private val visibleIds = MutableStateFlow<Set<Long>>(emptySet())
+    private val dao = AppDatabase.getInstance(app).photoEmbeddingDao()
+    internal val cleanup = SimilarTabState(app, dao, viewModelScope, savedState, ::refreshGallery)
     private val repository = SemanticSearchRepository(
-        rows = AppDatabase.getInstance(app).photoEmbeddingDao().observeAll(),
+        rows = dao.observeAll(),
         scope = viewModelScope,
         visibleIds = visibleIds,
         validator = { QueryValidator.fromAssets(app.assets) },
@@ -83,6 +86,7 @@ class SearchViewModel(private val app: Application) : AndroidViewModel(app) {
                     // Clear any stale source, preview or ranked result after a permission or library change.
                     edit("")
                     galleryItems = items
+                    cleanup.galleryChanged(lookup)
                     byId = lookup
                     visibleIds.value = lookup.keys
                 }
@@ -99,6 +103,7 @@ class SearchViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun resetGallery() {
+        cleanup.cancel()
         edit("")
         galleryItems = emptyList()
         sections = emptyList()

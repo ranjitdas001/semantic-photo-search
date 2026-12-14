@@ -127,12 +127,37 @@ Set-Location android
 
 The debug APK is at `android/app/build/outputs/apk/debug/app-debug.apk`. Allow room for the APK and the extracted model files. The app builds its own phone index. No desktop photos or NumPy index need to be copied.
 
+### Upgrading an existing phone index
+
+Install the update over the existing app using the same signing key. Keep app data intact. Room migrates `gallery.db` from version 1 to 2 by adding nullable `dHash` and `sha256` columns to `photo_embeddings`. The CLIP model version stays the same. Missing hashes alone never trigger image inference. New index entries include a perceptual hash. Older entries receive hashes during a Similar scan.
+
+### Photos and Find Similar
+
+**Photos** shows accessible photos newest first by modification date, grouped under Today, Yesterday and older months. Tap a photo to swipe through the current list, pinch or double-tap to zoom, inspect metadata, share or open in another gallery. **Find Similar** compares the selected indexed photo with other visible embeddings in memory. It returns up to 24 neighbors with cosine similarity of at least 0.75. **Clear** returns to the previous gallery or text search.
+
+Open **Model & Diagnostics** for **Re-scan Gallery**, **Index** or **Re-index**, model checks and the optional similarity score overlay. Re-index runs incremental sync.
+
+### Similar and Trash
+
+Tap **Similar → Scan for Similar**. The first pass may take longer while it saves thumbnail hashes. Cancel stops the scan and leaves completed hash batches available for the next run.
+
+| Category | Matching rule | Suggested keeper |
+| --- | --- | --- |
+| Exact | Equal byte size and matching streamed SHA-256. This includes accessible photos without CLIP vectors. | Earliest modification date, then lowest media ID |
+| Compressed | Indexed thumbnails with 64-bit difference hashes at most 6 bits apart | Highest resolution, then larger file, then earliest date |
+| Bursts | Indexed image cosine ≥ 0.93, or ≥ 0.89 within five minutes by modification time | Same quality order as Compressed |
+
+Each visual match must match the group's reference directly. Visual matches can include distinct photos. Review all three categories before cleanup. Tap thumbnails for full-screen comparison. Suggested selections exclude every **Best** photo, including references used in multiple categories. **Clear** deselects everything. Use **Select suggested** to restore suggestions.
+
+On Android 11+, **Move to Trash** shows a cross-category review and opens Android's confirmation. Cancelling preserves the local index. Approval removes the requested rows from Room, refreshes Photos and updates the report. The app never permanently deletes the files. You can usually restore them from the phone's Trash for [30 days](https://developer.android.com/reference/android/provider/MediaStore.MediaColumns#DATE_EXPIRES). Check the expiry in your gallery. Reclaimable bytes are an estimate, since trashed files still occupy space. After restoring, re-scan and index to make restored photos searchable again. Android 8–10 users can review groups and manage files manually in their gallery.
+
 ### Airplane-mode check
 
 1. Enable airplane mode and turn Wi-Fi off. Open **Semantic Photo Search**. Tap the info icon, check all four assets and run **Run Parity Self-Test** while indexing is idle. Expect the sample cosine to be within 0.01 of the fixture.
 2. Grant photo access. On Android 14+, try a selection containing known subjects. Tap **Index**, watch the counts, then **Stop** and **Resume**. Completed batches should be reused. A second run on an unchanged library should finish without re-encoding photos.
-3. Tap **Dog** or describe a known photo and press Search. Check the result count, latency and scores. Open a tile, check the preview and try **Open in Gallery**. This last action hands the selected URI to another app.
+3. Tap **Dog** or describe a known photo and press Search. Check the result count and latency. Enable **Show similarity scores** in diagnostics to inspect thumbnail scores. Open a tile, check the preview and try **Open in Gallery**. This last action hands the selected URI to another app.
 4. Try `d`, `aqewsz` and a description absent from the library. Invalid input should show guidance. Queries without a qualifying match should show no photos. Record false matches for evaluation.
-5. Change the accessible selection or add a photo. Return and tap **Re-scan** to refresh visibility, then **Index** to encode changes. Confirm removed photos are excluded. Restore your connectivity settings when finished.
+5. Change the accessible selection or add a photo. Open diagnostics and tap **Re-scan Gallery**, then **Index** or **Re-index**. Confirm removed photos are excluded.
+6. With disposable test copies, compare **Find Similar** with the **Similar** scan. Check the Best markers and cancel at Android’s Trash prompt to verify that the copies remain. Restore your connectivity settings when finished.
 
-Search returns up to 24 results and accepts descriptions of 3–256 characters after trimming. The local word check allows common typos. Each tile shows cosine similarity. Raw prompts gave higher Precision@5 in the [desktop benchmark](eval/benchmark_report.md). To experiment with rewriting, pass `config = SearchConfig(rewritePrompt = true)` when creating the repository in `SearchViewModel.kt`.
+Search returns up to 24 results and accepts descriptions of 3–256 characters after trimming. The local word check allows common typos. Score pills are optional for search results. Raw prompts gave higher Precision@5 in the [desktop benchmark](eval/benchmark_report.md). To experiment with rewriting, pass `config = SearchConfig(rewritePrompt = true)` when creating the repository in `SearchViewModel.kt`.

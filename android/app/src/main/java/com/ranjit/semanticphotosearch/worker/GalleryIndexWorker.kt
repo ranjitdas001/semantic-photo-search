@@ -23,6 +23,7 @@ import com.ranjit.semanticphotosearch.media.MediaStoreScanner
 import com.ranjit.semanticphotosearch.media.PhotoAccess
 import com.ranjit.semanticphotosearch.media.photoAccess
 import com.ranjit.semanticphotosearch.ml.ClipEncoderManager
+import com.ranjit.semanticphotosearch.similarity.PerceptualHash
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -171,6 +172,7 @@ class GalleryIndexWorker(context: Context, params: WorkerParameters) : Coroutine
                 dateModified = photo.dateModified,
                 fileSize = photo.fileSize,
                 embedding = EmbeddingCodec.encode(manager.encodeImage(bitmap)),
+                dHash = PerceptualHash.computeDHash(bitmap),
             )
         } finally {
             bitmap.recycle()

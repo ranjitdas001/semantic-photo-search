@@ -1,6 +1,7 @@
 package com.ranjit.semanticphotosearch.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -15,6 +16,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -45,6 +48,10 @@ fun SearchScreen(
     vm: SearchViewModel = viewModel(),
     diagnostics: @Composable (Boolean) -> Unit,
 ) {
+    var similarTab by rememberSaveable { mutableStateOf(false) }
+    val trash = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        vm.cleanup.finishTrash(it.resultCode == Activity.RESULT_OK)
+    }
     val work by vm.work.collectAsStateWithLifecycle()
     val indexed by vm.indexedCount.collectAsStateWithLifecycle()
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
@@ -54,7 +61,16 @@ fun SearchScreen(
         onPauseOrDispose { }
     }
 
-    Scaffold(topBar = {
+    Scaffold(bottomBar = {
+        if (vm.access != PhotoAccess.DENIED) {
+            NavigationBar {
+                NavigationBarItem(selected = !similarTab, onClick = { similarTab = false },
+                    icon = { Icon(Icons.Default.Home, null) }, label = { Text("Photos") })
+                NavigationBarItem(selected = similarTab, onClick = { similarTab = true },
+                    icon = { Icon(Icons.AutoMirrored.Filled.List, null) }, label = { Text("Similar") })
+            }
+        }
+    }, topBar = {
         TopAppBar(
             title = {
                 Column {
@@ -76,6 +92,13 @@ fun SearchScreen(
             Column(content.verticalScroll(rememberScrollState()).padding(16.dp)) {
                 MediaPermissionGate { _, _ -> LaunchedEffect(Unit) { vm.refreshGallery() } }
             }
+        } else if (similarTab) {
+            SimilarScreen(content, vm, indexed, work?.state?.isFinished == false,
+                requestTrash = { vm.cleanup.requestTrash { trash.launch(it) } },
+                findSimilar = { photo ->
+                    similarTab = false
+                    vm.findSimilar(photo)
+                })
         } else {
             Gallery(content, vm, indexed, work) { manageSelection = true }
         }
@@ -118,8 +141,9 @@ fun SearchScreen(
             }
         }
     }
-    BackHandler(enabled = vm.similarSource != null && vm.previewIndex == null) { vm.clearSimilar() }
-    if (vm.galleryCount != null && vm.access != PhotoAccess.DENIED) {
+    BackHandler(enabled = similarTab) { similarTab = false }
+    BackHandler(enabled = !similarTab && vm.similarSource != null && vm.previewIndex == null) { vm.clearSimilar() }
+    if (!similarTab && vm.galleryCount != null && vm.access != PhotoAccess.DENIED) {
         vm.previewIndex?.let { index ->
             Preview(vm.displayItems, index, vm.outcome?.results.orEmpty(), vm::preview, vm::findSimilar)
         }
